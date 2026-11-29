@@ -953,7 +953,7 @@ struct BktrPatch {
         read_ctr_cached(upd_reader, upd_nca_off, upd_sec_base + rel_off, upd_key, upd_ctr, t.data(), t.size(), tmp, upd_enc);
         uint32_t buckets = rd32(t.data() + 4);
         bool tables_were_enc = false;
-        if (!upd_enc && (buckets == 0 || buckets > 1024 || size_t(0x4000) * (buckets + 1) > t.size())) {
+        if (!upd_enc && (rd32(t.data()) != 0 || buckets == 0 || buckets > 1024 || size_t(0x4000) * buckets + 0x10 > t.size())) {
             ctr_decrypt_buf(t, rel_off);
             buckets = rd32(t.data() + 4);
             tables_were_enc = true;
