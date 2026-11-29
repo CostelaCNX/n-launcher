@@ -2,6 +2,7 @@
 // N Launcher frontend. Uses the nx2-flow/Toronja software canvas; upstream notices are preserved.
 #include "gui.hpp"
 #include "images.h"
+#include "nx2link/sw1_container.hpp"
 #include "nx2link/version.hpp"
 #include <algorithm>
 #include <cstdio>
@@ -35,6 +36,7 @@ void save_memory(const Flow::Game& game,const nx2link::MemoryProfile& memory){
     std::error_code ec;std::filesystem::remove(backup,ec);
 }
 std::string parent(std::string p){auto n=p.find_last_of('/');return n==0?"/":p.substr(0,n);}
+bool sw1_extracted(const Flow::Game& g){return !g.id.empty()&&Flow::Exists(g.Folder()+"/game/info.txt");}
 }
 void Menu::text(Canvas& c,int x,int y,std::string_view s,int size,u32 color){font.Draw(c,x,y,s,size,color?color:white);}
 std::string Menu::fit(std::string s,int width,int size){
@@ -45,7 +47,7 @@ std::string Menu::fit(std::string s,int width,int size){
 void Menu::save(){auto cfg=Flow::ReadSettings(Flow::kMenuCfg);cfg["games"]=folder;Flow::WriteSettings(Flow::kMenuCfg,cfg);}
 void Menu::scan(){games=Flow::ScanGames(folder);selected=std::min(selected,std::max(0,int(games.size())-1));icons.clear();}
 void Menu::start(){auto cfg=Flow::ReadSettings(Flow::kMenuCfg);automatic_updates=cfg["check_updates"]!="0";startup_check_pending=automatic_updates;english=cfg["language"]=="en";beta_updates=cfg["update_channel"]=="beta";if(cfg.count("games")&&Flow::IsFolder(cfg["games"]))folder=cfg["games"];scan();}
-void Menu::folders(){dirs=Flow::ListFolders(picker);dirs.erase(std::remove_if(dirs.begin(),dirs.end(),[](const std::string& s){auto tail=s.size()>=4?s.substr(s.size()-4):"";std::transform(tail.begin(),tail.end(),tail.begin(),[](unsigned char c){return std::tolower(c);});return tail==".nup"||tail==".nsp"||tail==".xci";}),dirs.end());folder_cursor=0;}
+void Menu::folders(){dirs=Flow::ListFolders(picker);dirs.erase(std::remove_if(dirs.begin(),dirs.end(),[](const std::string& s){auto tail=s.size()>=4?s.substr(s.size()-4):"";std::transform(tail.begin(),tail.end(),tail.begin(),[](unsigned char c){return std::tolower(c);});return tail==".nup"||tail==".nsp"||tail==".nsz"||tail==".xci";}),dirs.end());folder_cursor=0;}
 std::vector<std::string> Menu::message_lines(){
     std::vector<std::string> lines;std::istringstream input(detail);std::string paragraph;
     while(std::getline(input,paragraph)){auto wrapped=WrapLines(font,paragraph,19,720);if(wrapped.empty())lines.emplace_back();else lines.insert(lines.end(),wrapped.begin(),wrapped.end());}
@@ -69,12 +71,19 @@ void Menu::open_memory(){
 void Menu::offer_update(const std::string& version,uint64_t size){working=false;update_version=version;update_size=size;screen=Screen::Update;}
 void Menu::offer_restart(){working=false;screen=Screen::Restart;}
 void Menu::open_donors(std::vector<DonorEntry> list){
-    working=false;donors=std::move(list);donor_cursor=0;selected_donor=0;
+    working=false;donors=std::move(list);donor_cursor=0;selected_donor=0;donor_reqs.clear();
     if(!games.empty()&&!games[selected].id.empty()){
         auto cfg=game_settings(games[selected]);
         if(cfg["donor_mode"]=="chosen"&&!cfg["donor_id"].empty()){
             selected_donor=std::strtoull(cfg["donor_id"].c_str(),nullptr,16);
             for(size_t i=0;i<donors.size();++i)if(donors[i].id==selected_donor){donor_cursor=int(i)+1;break;}
+        }
+        nx2link::Sw1ExtractInfo ex;
+        if(nx2link::read_extracted_sw1_info(std::filesystem::u8path(Flow::OnCard(games[selected].Folder()+"/game")),ex)){
+            donor_reqs=nx2link::format_sw1_donor_reqs(ex,english);
+        }else{
+            donor_reqs=tr("Extraia o jogo uma vez para ver os requisitos de doador (SysRes / serviços).",
+                          "Extract the game once to inspect donor requirements (SysRes / services).");
         }
     }
     screen=Screen::Donor;
@@ -117,6 +126,25 @@ Request Menu::update(Keys k){
     }
     if(screen==Screen::Update){if(k.b)screen=Screen::Library;if(k.a)return {Action::InstallUpdate,{},{}};return {};}
     if(screen==Screen::Restart){if(k.a)return {Action::Restart,{},{}};if(k.b||k.plus)return {Action::Exit,{},{}};return {};}
+    if(screen==Screen::DeleteConfirm){
+        if(k.b){screen=Screen::Options;return {};}
+        if(k.a){
+            try{
+                const auto g=games[selected];
+                if(g.path.empty())throw std::runtime_error(tr("O arquivo original já foi removido.","The original file was already removed."));
+                if(!sw1_extracted(g))throw std::runtime_error(tr("O jogo ainda não foi extraído.","The game has not been extracted yet."));
+                const auto target=std::filesystem::u8path(Flow::OnCard(g.path));
+                std::error_code ec;
+                std::filesystem::remove_all(target,ec);
+                if(ec)throw std::runtime_error(ec.message());
+                scan();
+                report(tr("Arquivo original excluído","Original file deleted"),
+                       tr("Espaço liberado no cartão SD. O jogo extraído e os saves foram preservados na biblioteca.",
+                          "SD card space freed. The extracted game and saves remain available in your library."));
+            }catch(const std::exception& e){report(tr("Não foi possível excluir","Could not delete"),e.what());}
+        }
+        return {};
+    }
     if(screen==Screen::Donor){
         if(k.b){screen=Screen::Options;return {};}
         const int total=int(donors.size())+1; // 0 = Automatic, 1..N = installed Switch 1 titles
@@ -158,9 +186,13 @@ Request Menu::update(Keys k){
         if(k.up&&cursor>0)--cursor;
         if(k.down&&cursor<5)++cursor;
         if(k.a){
+            const auto& g=games[selected];
             if(cursor==0){
-                if(games[selected].format!="nup"){screen=Screen::Library;return request(Action::ListDonors);}
+                if(g.format!="nup"){screen=Screen::Library;return request(Action::ListDonors);}
                 open_memory();return {};
+            }
+            if(cursor==2&&g.format!="nup"&&sw1_extracted(g)&&!g.path.empty()){
+                screen=Screen::DeleteConfirm;return {};
             }
             screen=Screen::Library;return request(cursor==1?Action::Prepare:cursor==2?Action::Inspect:cursor==3?Action::Probe:cursor==4?Action::Logs:Action::None);
         }
@@ -210,18 +242,20 @@ void Menu::draw(Canvas& c){
             const bool focus=i==selected;
             c.FillRoundRect(x-3,y-3,365,206,17,focus?accent:line);
             c.FillRoundRect(x,y,359,200,14,panel);
-            auto [it,added]=icons.try_emplace(g.path);
+            const std::string ikey=!g.id.empty()?g.id:g.path;
+            auto [it,added]=icons.try_emplace(ikey);
             if(added&&!g.id.empty())Images::LoadFile(Flow::OnCard(std::string(Flow::kCache)+"/"+g.id+".jpg"),it->second,256);
             c.FillRoundRect(x+14,y+14,130,130,12,MakeColor(35,48,63));
             if(!it->second.Empty())image(c,it->second,x+18,y+18,122,122);
             else{text(c,x+58,y+95,"N",49,accent);}
-            text(c,x+158,y+40,g.error.empty()?tr("PRONTO PARA VERIFICAR","READY TO VERIFY"):tr("VERIFICAR ARQUIVO","CHECK FILE"),10,g.error.empty()?accent:MakeColor(255,171,123));
+            const char* card_status=!g.error.empty()?tr("VERIFICAR ARQUIVO","CHECK FILE"):(g.is_switch1&&sw1_extracted(g)?tr("EXTRAÍDO · PRONTO","EXTRACTED · READY"):tr("PRONTO PARA VERIFICAR","READY TO VERIFY"));
+            text(c,x+158,y+40,card_status,10,g.error.empty()?accent:MakeColor(255,171,123));
             auto lines=WrapLines(font,g.title,21,184);int ty=y+73;
             for(std::size_t j=0;j<std::min<std::size_t>(3,lines.size());++j){text(c,x+158,ty,fit(lines[j],184,21),21);ty+=25;}
             text(c,x+158,y+153,Flow::HumanSize(g.size),17,muted);
             const auto sw1_color=MakeColor(96,198,255);
             const auto plat_color=g.is_switch1?sw1_color:accent;
-            std::string badge=g.is_switch1?(g.format=="xci"?"SW1 · XCI":"SW1 · NSP"):"SW2 · NUP";
+            std::string badge=g.is_switch1?(g.format=="xci"?"SW1 · XCI":g.format=="nsz"?"SW1 · NSZ":g.format=="sw1"?tr("SW1 · PRONTO","SW1 · READY"):"SW1 · NSP"):"SW2 · NUP";
             if(g.parts>1)badge+=" · "+std::to_string(g.parts)+tr("P","P");
             text(c,x+16,y+180,badge,12,plat_color);
             text(c,x+202,y+180,g.id.empty()?tr("ID indisponível","ID unavailable"):g.id,11,muted);
@@ -269,27 +303,39 @@ void Menu::draw(Canvas& c){
             for(int i=first;i<std::min(first+6,int(dirs.size()));++i){int y=229+(i-first)*47;c.FillRoundRect(265,y,750,42,8,i==folder_cursor?MakeColor(36,72,69):panel);text(c,282,y+28,fit(dirs[i],705,19),19,i==folder_cursor?accent:white);}
             text(c,274,574,tr("A  Abrir   ·   B  Voltar   ·   Y  Usar esta pasta","A  Open   ·   B  Back   ·   Y  Use this folder"),18,accent);
         }else if(screen==Screen::Options){
-            text(c,270,175,tr("Opções do jogo","Game options"),28);text(c,270,210,fit(games[selected].title,730,18),18,muted);
+            const auto& g=games[selected];
+            const bool can_del_src=g.format!="nup"&&sw1_extracted(g)&&!g.path.empty();
+            text(c,270,175,tr("Opções do jogo","Game options"),28);text(c,270,210,fit(g.title,730,18),18,muted);
             const char* rows[]={
-                games[selected].format!="nup"?tr("Doador (LayeredFS)","Donor title (LayeredFS)"):tr("Memória por jogo","Per-game memory"),
-                tr("Preparar e verificar jogo","Prepare and verify game"),
-                tr("Conferir integridade do índice","Inspect index integrity"),
+                g.format!="nup"?tr("Doador (LayeredFS)","Donor title (LayeredFS)"):tr("Memória por jogo","Per-game memory"),
+                g.format!="nup"?tr("Extrair jogo sem iniciar","Extract game without launching"):tr("Preparar e verificar jogo","Prepare and verify game"),
+                can_del_src?tr("Excluir arquivo original (.nsp/.xci/.nsz)","Delete original file (.nsp/.xci/.nsz)"):tr("Conferir integridade do índice","Inspect index integrity"),
                 tr("Testar carregador da sessão","Test session loader"),
                 tr("Ver registros da última operação","View last operation logs"),
                 tr("Voltar à biblioteca","Back to library")
             };
             for(int i=0;i<6;++i){int y=230+i*49;c.FillRoundRect(265,y,750,42,10,cursor==i?MakeColor(36,72,69):bg);text(c,284,y+29,rows[i],20,cursor==i?accent:white);}
             text(c,272,564,tr("A  Selecionar   ·   B  Voltar","A  Select   ·   B  Back"),18,muted);
+        }else if(screen==Screen::DeleteConfirm){
+            const auto& g=games[selected];
+            text(c,270,179,tr("Excluir arquivo original?","Delete original file?"),28);
+            text(c,273,225,fit(g.title,730,21),21,accent);
+            text(c,273,262,fit(g.path,730,16),16,muted);
+            const char* warn=tr("Apenas o arquivo original (.nsp/.xci/.nsz) será apagado para liberar espaço no SD. O jogo extraído e os seus saves permanecem intactos na biblioteca.",
+                                "Only the original (.nsp/.xci/.nsz) file will be deleted to free SD space. The extracted game and your saves remain intact in your library.");
+            int y=322;for(const auto& row:WrapLines(font,warn,19,720)){text(c,273,y,row,19,white);y+=30;}
+            text(c,273,574,tr("A  Confirmar exclusão   ·   B  Cancelar","A  Confirm delete   ·   B  Cancel"),18,MakeColor(255,171,123));
         }else if(screen==Screen::Donor){
-            text(c,270,175,tr("Título doador (Switch 1)","Donor title (Switch 1)"),28);
-            text(c,270,208,fit(games[selected].title,730,17),17,muted);
+            text(c,270,170,tr("Título doador (Switch 1)","Donor title (Switch 1)"),26);
+            text(c,270,198,fit(games[selected].title,730,16),16,muted);
+            if(!donor_reqs.empty())text(c,270,222,fit(donor_reqs,730,15),15,accent);
             const int total=int(donors.size())+1;
             const int first=donor_cursor/6*6;
             for(int i=first;i<std::min(first+6,total);++i){
-                int y=230+(i-first)*48;
+                int y=242+(i-first)*46;
                 std::string label=i==0?tr("Automático (recomendado)","Automatic (recommended)"):donors[i-1].name;
-                c.FillRoundRect(265,y,750,42,8,i==donor_cursor?MakeColor(36,72,69):bg);
-                text(c,284,y+28,fit(label,705,19),19,i==donor_cursor?accent:white);
+                c.FillRoundRect(265,y,750,40,8,i==donor_cursor?MakeColor(36,72,69):bg);
+                text(c,284,y+27,fit(label,705,19),19,i==donor_cursor?accent:white);
             }
             text(c,273,574,tr("A  Selecionar doador   ·   B  Voltar","A  Select donor   ·   B  Back"),18,accent);
         }else if(screen==Screen::Memory){

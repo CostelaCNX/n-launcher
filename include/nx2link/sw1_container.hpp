@@ -11,7 +11,7 @@
 
 namespace nx2link {
 
-enum class ContainerKind { Unknown, Nup, Nsp, Xci };
+enum class ContainerKind { Unknown, Nup, Nsp, Nsz, Xci };
 enum class PlatformKind { Unknown, Switch1, Switch2 };
 
 struct KeySet {
@@ -39,18 +39,29 @@ struct Sw1Metadata {
 struct Sw1ExtractInfo {
     uint64_t title_id{};
     int kind{1};       // 1 = SW1 64-bit, 2 = SW2 native, 4 = SW1 32-bit
-    int aspace{-1};    // 32-bit address space flags from main.npdm
+    int aspace{-1};    // address space bits (1..3) from main.npdm
     uint64_t save_size{};
     uint64_t journal_size{};
     bool romfs_is_dir{};
+    uint8_t npdm_flags{};
+    uint32_t sys_res_mb{};
+    std::string special_svcs; // e.g. "bt,btm:u"
+    std::string title;
+    std::string publisher;
+    std::string version;
 };
 
 using Sw1Progress = std::function<void(const std::string&, double)>;
 
-// Extracts single or split (00, 01, ...) NSP/XCI into out_dir (exefs/ + romfs.bin or loose romfs/ for >=4GiB FAT32).
+// Extracts single or split (00, 01, ...) NSP/NSZ/XCI into out_dir (exefs/ + romfs.bin or loose romfs/ for >=4GiB FAT32).
 // If out_dir/info.txt already exists, reuses the extracted game folder immediately.
 bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::filesystem::path& out_dir,
                              Sw1ExtractInfo& info, const Sw1Progress& progress, std::string& error);
+
+// Reads an already-extracted game folder (info.txt + main.npdm fallback for NPDM requirements).
+bool read_extracted_sw1_info(const std::filesystem::path& game_dir, Sw1ExtractInfo& info);
+// Human-readable one-line summary of donor requirements for the Donor Picker UI.
+std::string format_sw1_donor_reqs(const Sw1ExtractInfo& info, bool english);
 
 ContainerKind detect_container_kind(const std::string& filename);
 PlatformKind classify_title_id(uint64_t title_id);

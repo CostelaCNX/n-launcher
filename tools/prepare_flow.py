@@ -48,7 +48,7 @@ def prepare():
                                       (it->second[3].empty() || !Exists(std::string{kCache} + "/" + it->second[3] + ".jpg"));
         if (it != known.end() && !sw1_needs_rescan && it->second[1] == size_text && it->second[2] == time_text) {''')
     patch(n,'        game.size = static_cast<std::uint64_t>(st.st_size);\n        game.mtime = static_cast<std::int64_t>(st.st_mtime);', '''        try {
-            game.format = ckind == nx2link::ContainerKind::Nsp ? "nsp" : (ckind == nx2link::ContainerKind::Xci ? "xci" : "nup");
+            game.format = ckind == nx2link::ContainerKind::Nsp ? "nsp" : (ckind == nx2link::ContainerKind::Nsz ? "nsz" : (ckind == nx2link::ContainerKind::Xci ? "xci" : "nup"));
             game.is_switch1 = ckind != nx2link::ContainerKind::Nup;
             nx2link::Input input{std::filesystem::u8path(OnCard(game.path))};
             game.size=input.size();game.parts=input.parts().size();
@@ -109,6 +109,41 @@ def prepare():
             std::string error;
             if (Nup::Read(OnCard(game.path), info, error)) {
                 game.is_switch1 = (info.title_id >> 56) == 0x01;''')
+    patch(n,'    std::sort(games.begin(), games.end(), [](const Game& a, const Game& b) {',
+'''    // Also include already-extracted Switch 1 games under kRoot/<tid>/game/ even if the original NSP/XCI/NSZ was deleted.
+    for (const std::string& sub : ListFolders(kRoot)) {
+        if (sub.size() != 16) continue;
+        bool hex = true;
+        for (char c : sub) hex = hex && ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'));
+        if (!hex) continue;
+        const std::string low_id = Lower(sub);
+        bool seen = false;
+        for (const auto& existing : games) if (Lower(existing.id) == low_id) { seen = true; break; }
+        if (seen) continue;
+        nx2link::Sw1ExtractInfo ex;
+        const std::filesystem::path gdir = std::filesystem::u8path(OnCard(std::string{kRoot} + "/" + sub + "/game"));
+        if (!nx2link::read_extracted_sw1_info(gdir, ex)) continue;
+        Game g;
+        g.id = low_id;
+        g.title_id = ex.title_id;
+        g.is_switch1 = true;
+        g.format = "sw1";
+        g.file = low_id;
+        g.path = "";
+        g.title = !ex.title.empty() ? Flat(ex.title) : low_id;
+        g.publisher = Flat(ex.publisher);
+        g.version = Flat(ex.version);
+        std::error_code ec;
+        const auto rbin = gdir / "romfs.bin";
+        if (std::filesystem::is_regular_file(rbin, ec)) g.size = std::filesystem::file_size(rbin, ec);
+        const std::string cached_icon = OnCard(std::string{kCache} + "/" + low_id + ".jpg");
+        if (!std::filesystem::exists(std::filesystem::u8path(cached_icon), ec) && std::filesystem::is_regular_file(gdir / "icon.jpg", ec)) {
+            MakeFolders(kCache);
+            std::filesystem::copy_file(gdir / "icon.jpg", std::filesystem::u8path(cached_icon), ec);
+        }
+        games.push_back(std::move(g));
+    }
+    std::sort(games.begin(), games.end(), [](const Game& a, const Game& b) {''')
     # Required by runtime_error on all supported compilers.
     patch(n,'#include <cstring>','#include <cstring>\n#include <stdexcept>')
     patch(n,'            mkdir(OnCard(card_path.substr(0, at)).c_str(), 0777);','            std::error_code ec; std::filesystem::create_directory(std::filesystem::u8path(OnCard(card_path.substr(0, at))),ec);')

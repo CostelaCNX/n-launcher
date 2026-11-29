@@ -41,9 +41,10 @@ private:
     SwitchFrontend::Ui::Font font;
     std::string folder{Flow::kDefaultGames},picker{ "/" },title,detail;
     std::vector<std::string> dirs;
-    enum class Screen {Library,Picker,Options,Message,Memory,Donor,Update,Restart,Settings} screen{Screen::Library};
+    enum class Screen {Library,Picker,Options,Message,Memory,Donor,DeleteConfirm,Update,Restart,Settings} screen{Screen::Library};
     int selected{},cursor{},folder_cursor{},memory_cursor{},settings_cursor{},donor_cursor{};
     std::vector<DonorEntry> donors;
+    std::string donor_reqs;
     std::uint64_t selected_donor{};
     nx2link::MemoryProfile memory{};std::string update_version;uint64_t update_size{};
     bool working{},cancel{},automatic_updates{true},startup_check_pending{true},english{},beta_updates{};float progress{-1};
