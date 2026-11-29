@@ -70,30 +70,54 @@ void work(void* arg){
             const auto channel=job.beta?nx2link::UpdateChannel::Beta:nx2link::UpdateChannel::Stable;
             nx2link::install_update(job.manifest,NX2LINK_VERSION,job.executable,fetch,[&](const std::string& step,double fraction){if(job.cancel.load())throw std::runtime_error(job.tr("Atualização cancelada; aplicativo atual preservado","Update canceled; current application preserved"));job.status(step);job.fraction.store(float(fraction));},channel);job.result=job.tr("Atualização verificada e instalada. Reabra o aplicativo.","Update verified and installed. Reopen the application.");
         }else if(job.request.action==nlauncher::Action::Probe){job.status(job.tr("Testando o carregador da sessão ativa…","Testing the active session loader…"));job.result=nx2link::run_loader_probe();}
-        else if(job.request.action==nlauncher::Action::LaunchSw1){
-            job.status(job.tr("Verificando LayeredFS do kaiHEN…","Checking kaiHEN LayeredFS…"));
-            LfsSupport lfs{};lfs_support(&lfs);
-            if(!lfs.usable)throw std::runtime_error(lfs.why[0]?lfs.why:job.tr("kaiHEN LayeredFS indisponível (atualize para 20261128.1+)","kaiHEN LayeredFS unavailable (update to 20261128.1+)"));
-            nx2link::KeySet keys;std::string kpath,kerr;
-            if(!nx2link::load_default_prod_keys("sdmc:",keys,kpath,kerr))throw std::runtime_error(kerr);
-            nx2link::Input input{std::filesystem::u8path(Flow::OnCard(job.request.path))};
-            std::string tid=job.request.id;
-            if(tid.empty()){
-                nx2link::Sw1Metadata meta;std::string merr;
-                if(!nx2link::read_sw1_metadata(input,keys,meta,merr)||meta.base_title_id==0)throw std::runtime_error(merr.empty()?"Title ID indisponível":merr);
-                char hex[20];std::snprintf(hex,sizeof hex,"%016llx",static_cast<unsigned long long>(meta.base_title_id));tid=hex;
+        else if(job.request.action==nlauncher::Action::LaunchSw1||
+                (job.request.action==nlauncher::Action::Prepare&&(job.request.path.empty()||nx2link::detect_container_kind(job.request.path)!=nx2link::ContainerKind::Nup))){
+            if(lfs_in_place()){
+                char rmsg[384]{};
+                lfs_put_back(rmsg,sizeof rmsg);
             }
-            job.sw1_data="sdmc:/switch/n-launcher/"+tid;
-            job.sw1_home=job.sw1_data+"/game";
-            job.sw1_saves=job.sw1_data+"/lfs-save";
-            job.sw1_name=job.request.title.empty()?tid:job.request.title;
-            std::string eerr;
-            if(!nx2link::extract_sw1_for_layered(input,keys,std::filesystem::u8path(job.sw1_home),job.sw1_info,
-                [&](const std::string& step,double frac){
-                    if(job.cancel.load())throw std::runtime_error(job.tr("Extração cancelada. O arquivo original foi preservado.","Extraction canceled. The original file was preserved."));
-                    job.status(step);job.fraction.store(float(frac));
-                },eerr))throw std::runtime_error(eerr);
-            job.result=job.tr("Jogo pronto para iniciar via LayeredFS.","Game ready to launch via LayeredFS.");
+            const bool launch_after=job.request.action==nlauncher::Action::LaunchSw1;
+            if(launch_after){
+                job.status(job.tr("Verificando LayeredFS do kaiHEN…","Checking kaiHEN LayeredFS…"));
+                LfsSupport lfs{};lfs_support(&lfs);
+                if(!lfs.usable)throw std::runtime_error(lfs.why[0]?lfs.why:job.tr("kaiHEN LayeredFS indisponível (atualize para 20261128.1+)","kaiHEN LayeredFS unavailable (update to 20261128.1+)"));
+            }
+            std::string tid=job.request.id;
+            if(job.request.path.empty()){
+                if(tid.empty())throw std::runtime_error(job.tr("Title ID indisponível para jogo extraído","Title ID unavailable for extracted game"));
+                job.sw1_data="sdmc:/switch/n-launcher/"+tid;
+                job.sw1_home=job.sw1_data+"/game";
+                job.sw1_saves=job.sw1_data+"/lfs-save";
+                job.sw1_name=job.request.title.empty()?tid:job.request.title;
+                if(!nx2link::read_extracted_sw1_info(std::filesystem::u8path(job.sw1_home),job.sw1_info))
+                    throw std::runtime_error(job.tr("Pasta extraída do jogo não encontrada ou incompleta.","Extracted game folder missing or incomplete."));
+            }else{
+                nx2link::KeySet keys;std::string kpath,kerr;
+                if(!nx2link::load_default_prod_keys("sdmc:",keys,kpath,kerr))throw std::runtime_error(kerr);
+                nx2link::Input input{std::filesystem::u8path(Flow::OnCard(job.request.path))};
+                if(tid.empty()){
+                    nx2link::Sw1Metadata meta;std::string merr;
+                    if(!nx2link::read_sw1_metadata(input,keys,meta,merr)||meta.base_title_id==0)throw std::runtime_error(merr.empty()?"Title ID indisponível":merr);
+                    char hex[20];std::snprintf(hex,sizeof hex,"%016llx",static_cast<unsigned long long>(meta.base_title_id));tid=hex;
+                }
+                job.sw1_data="sdmc:/switch/n-launcher/"+tid;
+                job.sw1_home=job.sw1_data+"/game";
+                job.sw1_saves=job.sw1_data+"/lfs-save";
+                job.sw1_name=job.request.title.empty()?tid:job.request.title;
+                std::unique_ptr<nx2link::Input> upd_in;
+                if(!job.request.update_path.empty()){
+                    upd_in=std::make_unique<nx2link::Input>(std::filesystem::u8path(Flow::OnCard(job.request.update_path)));
+                }
+                std::string eerr;
+                if(!nx2link::extract_sw1_for_layered(input,keys,std::filesystem::u8path(job.sw1_home),job.sw1_info,
+                    [&](const std::string& step,double frac){
+                        if(job.cancel.load())throw std::runtime_error(job.tr("Extração cancelada. O arquivo original foi preservado.","Extraction canceled. The original file was preserved."));
+                        job.status(step);job.fraction.store(float(frac));
+                    },eerr,upd_in.get(),!launch_after))throw std::runtime_error(eerr);
+            }
+            job.result=launch_after
+                ?job.tr("Jogo pronto para iniciar via LayeredFS.","Game ready to launch via LayeredFS.")
+                :job.tr("Jogo extraído e pronto! Você já pode iniciar ou excluir o arquivo original em Y → Opções.","Game extracted and ready! You can now play or delete the original file in Y → Options.");
         }
         else{
             nx2link::Input input{std::filesystem::u8path(Flow::OnCard(job.request.path))};

@@ -37,9 +37,10 @@ def prepare():
     s=s.replace('    return true;\n}\n\n} // namespace Nup','    return true;\n    } catch (const std::exception& e) { error=e.what(); return false; }\n}\n\n} // namespace Nup')
     (out/n).write_text(s,encoding='utf-8',newline='\n')
     n='menu/source/library.h'
-    for before,after in [('"nx2-flow"','"N Launcher"'),('"/nx2-flow"','"/switch/n-launcher"'),('"/nx2-flow/games"','"/switch/n-launcher/input"'),('"/nx2-flow/covers"','"/switch/n-launcher/covers"'),('"/nx2-flow/cache"','"/switch/n-launcher/cache"'),('"/nx2-flow/menu.cfg"','"/switch/n-launcher/menu.cfg"'),('"/switch/nx2-flow/nx2-flow.nro"','"/switch/n-launcher/n-launcher.nro"'),('"/switch/nx2-flow/nx2-game.nro"','"/switch/n-launcher/.runtime/n-launcher-game.nro"'),('std::uint64_t size{};','std::uint64_t size{};\n    std::size_t parts{};\n    std::string format{"nup"};\n    bool is_switch1{};')]: patch(n,before,after)
+    for before,after in [('"nx2-flow"','"N Launcher"'),('"/nx2-flow"','"/switch/n-launcher"'),('"/nx2-flow/games"','"/switch/n-launcher/input"'),('"/nx2-flow/covers"','"/switch/n-launcher/covers"'),('"/nx2-flow/cache"','"/switch/n-launcher/cache"'),('"/nx2-flow/menu.cfg"','"/switch/n-launcher/menu.cfg"'),('"/switch/nx2-flow/nx2-flow.nro"','"/switch/n-launcher/n-launcher.nro"'),('"/switch/nx2-flow/nx2-game.nro"','"/switch/n-launcher/.runtime/n-launcher-game.nro"'),('std::uint64_t size{};','std::uint64_t size{};\n    std::size_t parts{};\n    std::string format{"nup"};\n    bool is_switch1{};\n    std::string update_path;\n    std::string update_version;')]: patch(n,before,after)
     n='menu/source/library.cpp'
     patch(n,'#include "nup.h"','#include "nup.h"\n#include "nx2link/input.hpp"\n#include "nx2link/sw1_container.hpp"')
+    patch(n,'"/library.txt"','"/library_v2.txt"')
     patch(n,'    ListFolders(games_folder, &files);','    auto folders = ListFolders(games_folder, &files);\n    for (const auto& name: folders) if (nx2link::detect_container_kind(name) != nx2link::ContainerKind::Unknown) files.push_back(name);')
     patch(n,'    for (const std::string& file : files) {\n        if (!EndsWith(file, ".nup")) {\n            continue;\n        }','    nx2link::KeySet prod_keys;\n    bool keys_loaded = false, keys_ok = false;\n    std::string keys_path, keys_error;\n    for (const std::string& file : files) {\n        const auto ckind = nx2link::detect_container_kind(file);\n        if (ckind == nx2link::ContainerKind::Unknown) {\n            continue;\n        }')
     patch(n,'        const auto it = known.find(game.path);\n        if (it != known.end() && it->second[1] == size_text && it->second[2] == time_text) {',
@@ -48,7 +49,7 @@ def prepare():
                                       (it->second[3].empty() || !Exists(std::string{kCache} + "/" + it->second[3] + ".jpg"));
         if (it != known.end() && !sw1_needs_rescan && it->second[1] == size_text && it->second[2] == time_text) {''')
     patch(n,'        game.size = static_cast<std::uint64_t>(st.st_size);\n        game.mtime = static_cast<std::int64_t>(st.st_mtime);', '''        try {
-            game.format = ckind == nx2link::ContainerKind::Nsp ? "nsp" : (ckind == nx2link::ContainerKind::Xci ? "xci" : "nup");
+            game.format = ckind == nx2link::ContainerKind::Nsp ? "nsp" : (ckind == nx2link::ContainerKind::Nsz ? "nsz" : (ckind == nx2link::ContainerKind::Xci ? "xci" : "nup"));
             game.is_switch1 = ckind != nx2link::ContainerKind::Nup;
             nx2link::Input input{std::filesystem::u8path(OnCard(game.path))};
             game.size=input.size();game.parts=input.parts().size();
@@ -109,6 +110,71 @@ def prepare():
             std::string error;
             if (Nup::Read(OnCard(game.path), info, error)) {
                 game.is_switch1 = (info.title_id >> 56) == 0x01;''')
+    patch(n,'    std::sort(games.begin(), games.end(), [](const Game& a, const Game& b) {',
+'''    // Pair Switch 1 update NSPs (note == "update") with their base game by base Title ID,
+    // and hide standalone update/DLC entries from the main library grid.
+    struct Sw1Upd { std::string path; std::string version; std::uint64_t size{}; };
+    std::map<std::string, Sw1Upd> sw1_updates;
+    for (const auto& g : games) {
+        if (g.is_switch1 && g.format != "nup" && g.note == "update" && !g.id.empty()) {
+            const std::string low_id = Lower(g.id);
+            auto it = sw1_updates.find(low_id);
+            if (it == sw1_updates.end() || g.size > it->second.size) {
+                sw1_updates[low_id] = {g.path, g.version, g.size};
+            }
+        }
+    }
+    games.erase(std::remove_if(games.begin(), games.end(), [](const Game& g) {
+        return g.is_switch1 && g.format != "nup" && (g.note == "update" || g.note == "dlc");
+    }), games.end());
+    for (auto& g : games) {
+        if (g.is_switch1 && !g.id.empty()) {
+            auto it = sw1_updates.find(Lower(g.id));
+            if (it != sw1_updates.end()) {
+                g.update_path = it->second.path;
+                g.update_version = it->second.version;
+            }
+        }
+    }
+    // Also include already-extracted Switch 1 games under kHome/<tid>/game/ even if the original NSP/XCI/NSZ was deleted.
+    for (const std::string& sub : ListFolders(kHome)) {
+        if (sub.size() != 16) continue;
+        bool hex = true;
+        for (char c : sub) hex = hex && ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'));
+        if (!hex) continue;
+        const std::string low_id = Lower(sub);
+        bool seen = false;
+        for (const auto& existing : games) if (Lower(existing.id) == low_id) { seen = true; break; }
+        if (seen) continue;
+        nx2link::Sw1ExtractInfo ex;
+        const std::filesystem::path gdir = std::filesystem::u8path(OnCard(std::string{kHome} + "/" + sub + "/game"));
+        if (!nx2link::read_extracted_sw1_info(gdir, ex)) continue;
+        Game g;
+        g.id = low_id;
+        g.title_id = ex.title_id;
+        g.is_switch1 = true;
+        g.format = "sw1";
+        g.file = low_id;
+        g.path = "";
+        g.title = !ex.title.empty() ? Flat(ex.title) : low_id;
+        g.publisher = Flat(ex.publisher);
+        g.version = Flat(ex.version);
+        auto uit = sw1_updates.find(low_id);
+        if (uit != sw1_updates.end()) {
+            g.update_path = uit->second.path;
+            g.update_version = uit->second.version;
+        }
+        std::error_code ec;
+        const auto rbin = gdir / "romfs.bin";
+        if (std::filesystem::is_regular_file(rbin, ec)) g.size = std::filesystem::file_size(rbin, ec);
+        const std::string cached_icon = OnCard(std::string{kCache} + "/" + low_id + ".jpg");
+        if (!std::filesystem::exists(std::filesystem::u8path(cached_icon), ec) && std::filesystem::is_regular_file(gdir / "icon.jpg", ec)) {
+            MakeFolders(kCache);
+            std::filesystem::copy_file(gdir / "icon.jpg", std::filesystem::u8path(cached_icon), ec);
+        }
+        games.push_back(std::move(g));
+    }
+    std::sort(games.begin(), games.end(), [](const Game& a, const Game& b) {''')
     # Required by runtime_error on all supported compilers.
     patch(n,'#include <cstring>','#include <cstring>\n#include <stdexcept>')
     patch(n,'            mkdir(OnCard(card_path.substr(0, at)).c_str(), 0777);','            std::error_code ec; std::filesystem::create_directory(std::filesystem::u8path(OnCard(card_path.substr(0, at))),ec);')
