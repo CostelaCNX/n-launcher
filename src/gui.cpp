@@ -55,7 +55,7 @@ void Menu::report(std::string t,std::string d,bool b,float f){title=std::move(t)
 void Menu::finish_job(std::string t,std::string d){report(std::move(t),std::move(d));}
 Request Menu::request(Action action){
     if(action==Action::None)return {};
-    if(action==Action::LaunchSw1){return {action,games[selected].path,games[selected].id,games[selected].title,{}};}
+    if(action==Action::LaunchSw1||action==Action::ListDonors){return {action,games[selected].path,games[selected].id,games[selected].title,{}};}
     try{auto cfg=game_settings(games[selected]);return {action,games[selected].path,games[selected].id,games[selected].title,{nx2link::parse_memory(cfg["memory"],true),nx2link::parse_memory(cfg["room"],false)}};}
     catch(const std::exception& e){report(tr("Perfil de memória inválido","Invalid memory profile"),std::string(e.what())+tr(". Abra Memória por jogo para restaurar o automático.",". Open Per-game memory to restore Automatic."));return {};}
 }
@@ -68,6 +68,17 @@ void Menu::open_memory(){
 }
 void Menu::offer_update(const std::string& version,uint64_t size){working=false;update_version=version;update_size=size;screen=Screen::Update;}
 void Menu::offer_restart(){working=false;screen=Screen::Restart;}
+void Menu::open_donors(std::vector<DonorEntry> list){
+    working=false;donors=std::move(list);donor_cursor=0;selected_donor=0;
+    if(!games.empty()&&!games[selected].id.empty()){
+        auto cfg=game_settings(games[selected]);
+        if(cfg["donor_mode"]=="chosen"&&!cfg["donor_id"].empty()){
+            selected_donor=std::strtoull(cfg["donor_id"].c_str(),nullptr,16);
+            for(size_t i=0;i<donors.size();++i)if(donors[i].id==selected_donor){donor_cursor=int(i)+1;break;}
+        }
+    }
+    screen=Screen::Donor;
+}
 bool Menu::begin_startup_check(Action requested,bool operation_active){
     if(!automatic_updates||requested==Action::CheckUpdate)startup_check_pending=false;
     if(!startup_check_pending||operation_active||!in_library()||requested!=Action::None)return false;
@@ -106,6 +117,26 @@ Request Menu::update(Keys k){
     }
     if(screen==Screen::Update){if(k.b)screen=Screen::Library;if(k.a)return {Action::InstallUpdate,{},{}};return {};}
     if(screen==Screen::Restart){if(k.a)return {Action::Restart,{},{}};if(k.b||k.plus)return {Action::Exit,{},{}};return {};}
+    if(screen==Screen::Donor){
+        if(k.b){screen=Screen::Options;return {};}
+        const int total=int(donors.size())+1; // 0 = Automatic, 1..N = installed Switch 1 titles
+        if(k.up&&donor_cursor>0)--donor_cursor;
+        if(k.down&&donor_cursor+1<total)++donor_cursor;
+        if(k.a){
+            try{
+                auto cfg=game_settings(games[selected]);
+                if(donor_cursor==0){cfg["donor_mode"]="auto";cfg["donor_id"]="";}
+                else{
+                    char hex[20];std::snprintf(hex,sizeof hex,"%016llx",static_cast<unsigned long long>(donors[donor_cursor-1].id));
+                    cfg["donor_mode"]="chosen";cfg["donor_id"]=hex;
+                }
+                const auto path=games[selected].Folder()+"/game.cfg";
+                if(!Flow::WriteSettings(path,cfg))throw std::runtime_error(tr("Não foi possível gravar game.cfg","Could not write game.cfg"));
+                report(tr("Doador salvo","Donor saved"),donor_cursor==0?tr("Modo automático restaurado para este jogo.","Automatic donor restored for this game."):(std::string(tr("Doador definido: ","Donor set: "))+donors[donor_cursor-1].name));
+            }catch(const std::exception& e){report(tr("Não foi possível salvar","Could not save"),e.what());}
+        }
+        return {};
+    }
     if(screen==Screen::Memory){
         if(k.b){screen=Screen::Options;return {};}
         if(k.up||k.down)memory_cursor=1-memory_cursor;
@@ -126,7 +157,13 @@ Request Menu::update(Keys k){
         if(k.b){screen=Screen::Library;return {};}
         if(k.up&&cursor>0)--cursor;
         if(k.down&&cursor<5)++cursor;
-        if(k.a){if(cursor==0){open_memory();return {};}screen=Screen::Library;return request(cursor==1?Action::Prepare:cursor==2?Action::Inspect:cursor==3?Action::Probe:cursor==4?Action::Logs:Action::None);}
+        if(k.a){
+            if(cursor==0){
+                if(games[selected].format!="nup"){screen=Screen::Library;return request(Action::ListDonors);}
+                open_memory();return {};
+            }
+            screen=Screen::Library;return request(cursor==1?Action::Prepare:cursor==2?Action::Inspect:cursor==3?Action::Probe:cursor==4?Action::Logs:Action::None);
+        }
         return {};
     }
     if(k.plus)return {Action::Exit,{}};
@@ -233,9 +270,28 @@ void Menu::draw(Canvas& c){
             text(c,274,574,tr("A  Abrir   ·   B  Voltar   ·   Y  Usar esta pasta","A  Open   ·   B  Back   ·   Y  Use this folder"),18,accent);
         }else if(screen==Screen::Options){
             text(c,270,175,tr("Opções do jogo","Game options"),28);text(c,270,210,fit(games[selected].title,730,18),18,muted);
-            const char* rows[]={tr("Memória por jogo","Per-game memory"),tr("Preparar e verificar jogo","Prepare and verify game"),tr("Conferir integridade do índice","Inspect index integrity"),tr("Testar carregador da sessão","Test session loader"),tr("Ver registros da última operação","View last operation logs"),tr("Voltar à biblioteca","Back to library")};
+            const char* rows[]={
+                games[selected].format!="nup"?tr("Doador (LayeredFS)","Donor title (LayeredFS)"):tr("Memória por jogo","Per-game memory"),
+                tr("Preparar e verificar jogo","Prepare and verify game"),
+                tr("Conferir integridade do índice","Inspect index integrity"),
+                tr("Testar carregador da sessão","Test session loader"),
+                tr("Ver registros da última operação","View last operation logs"),
+                tr("Voltar à biblioteca","Back to library")
+            };
             for(int i=0;i<6;++i){int y=230+i*49;c.FillRoundRect(265,y,750,42,10,cursor==i?MakeColor(36,72,69):bg);text(c,284,y+29,rows[i],20,cursor==i?accent:white);}
             text(c,272,564,tr("A  Selecionar   ·   B  Voltar","A  Select   ·   B  Back"),18,muted);
+        }else if(screen==Screen::Donor){
+            text(c,270,175,tr("Título doador (Switch 1)","Donor title (Switch 1)"),28);
+            text(c,270,208,fit(games[selected].title,730,17),17,muted);
+            const int total=int(donors.size())+1;
+            const int first=donor_cursor/6*6;
+            for(int i=first;i<std::min(first+6,total);++i){
+                int y=230+(i-first)*48;
+                std::string label=i==0?tr("Automático (recomendado)","Automatic (recommended)"):donors[i-1].name;
+                c.FillRoundRect(265,y,750,42,8,i==donor_cursor?MakeColor(36,72,69):bg);
+                text(c,284,y+28,fit(label,705,19),19,i==donor_cursor?accent:white);
+            }
+            text(c,273,574,tr("A  Selecionar doador   ·   B  Voltar","A  Select donor   ·   B  Back"),18,accent);
         }else if(screen==Screen::Memory){
             text(c,270,175,tr("Memória por jogo","Per-game memory"),28);text(c,270,210,fit(games[selected].title,730,18),18,muted);
             const char* labels[]={tr("Memória do jogo","Game memory"),tr("Reserva do carregador","Loader reservation")};

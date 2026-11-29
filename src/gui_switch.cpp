@@ -191,6 +191,13 @@ int main(int argc,char** argv){
                     lg.save=job->sw1_info.save_size;
                     lg.journal=job->sw1_info.journal_size;
                     lg.mode=0;lg.chosen=0;lg.self=0;lg.warned=1;lg.bits_ok=1;
+                    if(!job->request.id.empty()){
+                        auto dcfg=Flow::ReadSettings(std::string(Flow::kHome)+"/"+job->request.id+"/game.cfg");
+                        if(dcfg["donor_mode"]=="chosen"&&!dcfg["donor_id"].empty()){
+                            lg.mode=3;
+                            lg.chosen=std::strtoull(dcfg["donor_id"].c_str(),nullptr,16);
+                        }
+                    }
                     char lmsg[512]{};
                     const int lrc=lfs_launch(&lg,lmsg,sizeof lmsg);
                     if(lrc==0){framebufferClose(&fb);svcExitProcess();}
@@ -215,6 +222,13 @@ int main(int argc,char** argv){
             const std::string args="\""+menu_path+"\"";
             if(R_SUCCEEDED(envSetNextLoad(menu_path.c_str(),args.c_str()))){leave=true;break;}
             menu.offer_restart();
+        }else if(req.action==Action::ListDonors){
+            uint64_t ids[64]{};char names[64][80]{};
+            const uint64_t gtid=req.id.empty()?0:std::strtoull(req.id.c_str(),nullptr,16);
+            const int n=lfs_titles(1,-1,gtid,0,ids,names,64);
+            std::vector<DonorEntry> list;
+            for(int i=0;i<n;++i)list.push_back({ids[i],names[i]});
+            menu.open_donors(std::move(list));
         }else if(req.action==Action::Logs){
             std::ifstream in("sdmc:/switch/n-launcher/logs/menu-operation.log",std::ios::binary);std::string tail;
             if(in){in.seekg(0,std::ios::end);std::streamoff bytes=in.tellg();in.seekg(bytes>8192?bytes-8192:0);tail.assign(std::istreambuf_iterator<char>(in),{});}

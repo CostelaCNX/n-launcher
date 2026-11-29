@@ -7,7 +7,8 @@
 
 namespace nlauncher {
 struct Keys {bool a{},b{},x{},y{},plus{},minus{},l{},r{},up{},down{},left{},right{};};
-enum class Action {None, Launch, LaunchSw1, Inspect, Prepare, Probe, Logs, CheckUpdate, InstallUpdate, Restart, Exit};
+enum class Action {None, Launch, LaunchSw1, ListDonors, Inspect, Prepare, Probe, Logs, CheckUpdate, InstallUpdate, Restart, Exit};
+struct DonorEntry {std::uint64_t id{};std::string name;};
 struct Request {Action action{};std::string path;std::string id;std::string title;nx2link::MemoryProfile memory{};};
 class Menu {
 public:
@@ -17,6 +18,7 @@ public:
     void report(std::string title,std::string detail,bool busy=false,float fraction=-1);
     void offer_update(const std::string& version,uint64_t size);
     void offer_restart();
+    void open_donors(std::vector<DonorEntry> list);
     void finish_auto_check(bool failed,bool canceled=false);
     bool startup_updates_enabled()const{return automatic_updates;}
     bool is_english()const{return english;}
@@ -39,8 +41,10 @@ private:
     SwitchFrontend::Ui::Font font;
     std::string folder{Flow::kDefaultGames},picker{ "/" },title,detail;
     std::vector<std::string> dirs;
-    enum class Screen {Library,Picker,Options,Message,Memory,Update,Restart,Settings} screen{Screen::Library};
-    int selected{},cursor{},folder_cursor{},memory_cursor{},settings_cursor{};
+    enum class Screen {Library,Picker,Options,Message,Memory,Donor,Update,Restart,Settings} screen{Screen::Library};
+    int selected{},cursor{},folder_cursor{},memory_cursor{},settings_cursor{},donor_cursor{};
+    std::vector<DonorEntry> donors;
+    std::uint64_t selected_donor{};
     nx2link::MemoryProfile memory{};std::string update_version;uint64_t update_size{};
     bool working{},cancel{},automatic_updates{true},startup_check_pending{true},english{},beta_updates{};float progress{-1};
     std::string update_notice;

@@ -261,6 +261,7 @@ static const u64 never_donors[] = {
     0x0100b4b00f9f6000ull, // SmileBASIC 4 (Demo)
     0x010042d022aea000ull, // Seedsow Lullaby Demo
     0x010042d022ae8000ull, // Seedsow Lullaby
+    0x0100f43008c44000ull, // Pokemon Legends: Z-A (Switch 2 Edition uses distinct 0400ca40208c8000 program id)
 };
 static int never_donor(u64 d) {
     for (size_t k = 0; k < sizeof never_donors / sizeof *never_donors; k++)
