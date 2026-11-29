@@ -945,9 +945,14 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
         return false;
     }
 
-    const fs::path stage = fs::u8path(out_dir.u8string() + ".unpacking");
-    fs::remove_all(stage, ec);
-    fs::create_directories(stage / "exefs", ec);
+    // Extract directly into out_dir (writing info.txt last as the completion marker)
+    // to avoid Horizon OS fsFsRenameDirectory I/O errors on large extracted folders.
+    fs::remove(out_dir / "info.txt", ec);
+    fs::remove_all(out_dir / "exefs", ec);
+    fs::remove(out_dir / "romfs.bin", ec);
+    fs::remove_all(out_dir / "romfs", ec);
+    fs::create_directories(out_dir / "exefs", ec);
+    const fs::path& stage = out_dir;
 
     try {
         info = {};
@@ -1057,9 +1062,6 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
             fs::remove_all(stage, ec);
             return false;
         }
-        fs::remove_all(out_dir, ec);
-        fs::create_directories(out_dir.parent_path(), ec);
-        fs::rename(stage, out_dir);
         if (progress) progress("Extração concluída", 1.0);
         return true;
     } catch (...) {
