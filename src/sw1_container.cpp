@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <memory>
 #include <sstream>
 #ifdef __SWITCH2__
 #include <switch.h>
@@ -890,46 +891,136 @@ bool extract_loose_romfs_dir(CachedReader& reader, uint64_t nca_base, uint64_t r
     return true;
 }
 
-} // namespace
+struct BktrPatch {
+    struct Reloc { uint64_t virt, phys; uint32_t in_patch; };
+    struct SubCtr { uint64_t at; uint32_t val; };
+    uint64_t patched_size{};
+    std::vector<Reloc> relocs;
+    std::vector<SubCtr> ctrs;
 
-bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::filesystem::path& out_dir,
-                             Sw1ExtractInfo& info, const Sw1Progress& progress, std::string& error) {
-    namespace fs = std::filesystem;
-    std::error_code ec;
-    if (read_extracted_sw1_info(out_dir, info)) {
-        if (progress) progress("Jogo já extraído; pronto para iniciar", 1.0);
+    static bool is_bktr(const uint8_t* fsh) {
+        return std::memcmp(fsh + 0x110, "BKTR", 4) == 0 && std::memcmp(fsh + 0x130, "BKTR", 4) == 0;
+    }
+
+    bool load(CachedReader& upd_reader, uint64_t upd_nca_off, uint64_t upd_sec_base,
+              const uint8_t upd_key[16], const uint8_t upd_ctr[8], const uint8_t* fsh,
+              bool upd_enc, std::vector<uint8_t>& tmp) {
+        if (!is_bktr(fsh)) return false;
+        const uint64_t rel_off = rd64(fsh + 0x100), rel_sz = rd64(fsh + 0x108);
+        const uint64_t sub_off = rd64(fsh + 0x120), sub_sz = rd64(fsh + 0x128);
+        if (rel_sz < 0x10 || rel_sz > (32u << 20) || sub_sz < 0x10 || sub_sz > (32u << 20)) return false;
+        std::vector<uint8_t> t(static_cast<size_t>(rel_sz));
+        read_ctr_cached(upd_reader, upd_nca_off, upd_sec_base + rel_off, upd_key, upd_ctr, t.data(), t.size(), tmp, upd_enc);
+        const uint32_t buckets = rd32(t.data() + 4);
+        patched_size = rd64(t.data() + 8);
+        relocs.clear();
+        for (uint32_t b = 0; b < buckets; ++b) {
+            const size_t at = size_t(0x4000) * (b + 1);
+            if (at + 0x10 > t.size()) return false;
+            const uint32_t count = rd32(t.data() + at + 4);
+            for (uint32_t e = 0; e < count; ++e) {
+                const uint8_t* p = t.data() + at + 0x10 + size_t(e) * 0x14;
+                if (p + 0x14 > t.data() + t.size()) return false;
+                relocs.push_back({rd64(p), rd64(p + 8), rd32(p + 16)});
+            }
+        }
+        std::vector<uint8_t> c(static_cast<size_t>(sub_sz));
+        read_ctr_cached(upd_reader, upd_nca_off, upd_sec_base + sub_off, upd_key, upd_ctr, c.data(), c.size(), tmp, upd_enc);
+        const uint32_t cb = rd32(c.data() + 4);
+        ctrs.clear();
+        for (uint32_t b = 0; b < cb; ++b) {
+            const size_t at = size_t(0x4000) * (b + 1);
+            if (at + 0x10 > c.size()) return false;
+            const uint32_t count = rd32(c.data() + at + 4);
+            for (uint32_t e = 0; e < count; ++e) {
+                const uint8_t* p = c.data() + at + 0x10 + size_t(e) * 0x10;
+                if (p + 0x10 > c.data() + c.size()) return false;
+                ctrs.push_back({rd64(p), rd32(p + 12)});
+            }
+        }
+        ctrs.push_back({rel_off, rd32(upd_ctr)});
+        return !relocs.empty() && !ctrs.empty();
+    }
+
+    bool read(uint64_t pos_in_sec, uint8_t* dst, size_t n,
+              CachedReader& base_reader, uint64_t base_nca_off, uint64_t base_sec_base,
+              const uint8_t base_key[16], const uint8_t base_ctr[8], bool base_enc,
+              CachedReader& upd_reader, uint64_t upd_nca_off, uint64_t upd_sec_base,
+              const uint8_t upd_key[16], const uint8_t upd_ctr[8], bool upd_enc,
+              std::vector<uint8_t>& tmp) const {
+        while (n > 0) {
+            auto it = std::upper_bound(relocs.begin(), relocs.end(), pos_in_sec,
+                                       [](uint64_t p, const Reloc& r) { return p < r.virt; });
+            if (it == relocs.begin()) return false;
+            --it;
+            const uint64_t end = (it + 1 != relocs.end()) ? (it + 1)->virt : patched_size;
+            if (end <= pos_in_sec) return false;
+            const size_t take = static_cast<size_t>(std::min<uint64_t>(n, end - pos_in_sec));
+            uint64_t src = it->phys + (pos_in_sec - it->virt);
+            if (!it->in_patch) {
+                read_ctr_cached(base_reader, base_nca_off, base_sec_base + src, base_key, base_ctr, dst, take, tmp, base_enc);
+            } else {
+                size_t left = take;
+                uint8_t* p = dst;
+                while (left > 0) {
+                    auto ci = std::upper_bound(ctrs.begin(), ctrs.end(), src,
+                                               [](uint64_t v, const SubCtr& k) { return v < k.at; });
+                    if (ci == ctrs.begin()) return false;
+                    --ci;
+                    const uint64_t stop = (ci + 1 != ctrs.end()) ? (ci + 1)->at : (src + left);
+                    const size_t part = static_cast<size_t>(std::min<uint64_t>(left, stop - src));
+                    uint8_t ule[8];
+                    std::memcpy(ule + 4, upd_ctr + 4, 4);
+                    ule[0] = uint8_t(ci->val);
+                    ule[1] = uint8_t(ci->val >> 8);
+                    ule[2] = uint8_t(ci->val >> 16);
+                    ule[3] = uint8_t(ci->val >> 24);
+                    read_ctr_cached(upd_reader, upd_nca_off, upd_sec_base + src, upd_key, ule, p, part, tmp, upd_enc);
+                    src += part;
+                    p += part;
+                    left -= part;
+                }
+            }
+            pos_in_sec += take;
+            dst += take;
+            n -= take;
+        }
         return true;
     }
-    if (!keys.has_header_key) {
-        error = "Coloque prod.keys em /switch/prod.keys";
-        return false;
-    }
+};
 
-    // Parse outer container (PFS0 or XCI)
-    std::vector<Entry> entries;
+bool parse_container_entries(const Input& input, std::vector<Entry>& entries, std::string& error) {
+    entries.clear();
+    if (input.size() < 0x200) { error = "Arquivo muito pequeno"; return false; }
     auto probe = input.read(0, 0x200);
     if (std::memcmp(probe.data(), "PFS0", 4) == 0) {
         if (!read_pfs0(input, 0, input.size(), entries)) { error = "Tabela PFS0 inválida"; return false; }
-    } else if (std::memcmp(probe.data() + 0x100, "HEAD", 4) == 0) {
+        return true;
+    }
+    if (std::memcmp(probe.data() + 0x100, "HEAD", 4) == 0) {
         const uint64_t hfs_off = rd64(probe.data() + 0x130);
         const uint64_t hfs_sz = rd64(probe.data() + 0x138);
         std::vector<Entry> parts;
         if (hfs_off >= input.size() || hfs_sz == 0 || hfs_sz > input.size() - hfs_off ||
             !read_hfs0(input, hfs_off, input.size() - hfs_off, parts)) {
-            error = "Cabeçalho XCI inválido"; return false;
+            error = "Cabeçalho XCI inválido";
+            return false;
         }
-        bool ok = false;
         for (const auto& p : parts) {
-            if (lower_ascii(p.name) == "secure") { ok = read_hfs0(input, p.offset, p.size, entries); break; }
+            if (lower_ascii(p.name) == "secure") {
+                if (read_hfs0(input, p.offset, p.size, entries)) return true;
+                break;
+            }
         }
-        if (!ok) { error = "Partição secure não encontrada no XCI"; return false; }
-    } else {
-        error = "Formato não suportado (esperado NSP ou XCI)";
+        error = "Partição secure não encontrada no XCI";
         return false;
     }
+    error = "Formato não suportado (esperado NSP, NSZ ou XCI)";
+    return false;
+}
 
-    // Tickets
-    std::map<std::array<uint8_t, 16>, std::array<uint8_t, 16>> tickets;
+void collect_tickets(const Input& input, const std::vector<Entry>& entries,
+                     std::map<std::array<uint8_t, 16>, std::array<uint8_t, 16>>& tickets) {
     for (const auto& e : entries) {
         const std::string low = lower_ascii(e.name);
         if (low.size() > 4 && low.substr(low.size() - 4) == ".tik" && e.size >= 0x2C0 && e.size <= 0x4000) {
@@ -940,6 +1031,29 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
             tickets[rid] = tkey;
         }
     }
+}
+
+} // namespace
+
+bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::filesystem::path& out_dir,
+                             Sw1ExtractInfo& info, const Sw1Progress& progress, std::string& error,
+                             const Input* update_input, bool force_reextract) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (!force_reextract && read_extracted_sw1_info(out_dir, info)) {
+        if (progress) progress("Jogo já extraído; pronto para iniciar", 1.0);
+        return true;
+    }
+    if (!keys.has_header_key) {
+        error = "Coloque prod.keys em /switch/prod.keys";
+        return false;
+    }
+
+    // Parse outer container (PFS0 or XCI)
+    std::vector<Entry> entries;
+    if (!parse_container_entries(input, entries, error)) return false;
+    std::map<std::array<uint8_t, 16>, std::array<uint8_t, 16>> tickets;
+    collect_tickets(input, entries, tickets);
 
     // Locate largest Program NCA/NCZ + Control NCA metadata (for save/journal sizes, title, icon)
     Sw1Metadata ctrl_meta;
@@ -978,9 +1092,9 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
         return false;
     }
 
-    // Inspect sections (ExeFS = fs_type 1, RomFS = fs_type 0)
+    // Inspect base sections (ExeFS = fs_type 1, RomFS = fs_type 0)
     int exefs_sec = -1, romfs_sec = -1;
-    uint64_t exefs_off = 0, exefs_size = 0, romfs_off = 0, romfs_size = 0;
+    uint64_t exefs_off = 0, exefs_size = 0, romfs_sec_base = 0, romfs_off = 0, romfs_size = 0;
     bool exefs_enc = true, romfs_enc = true;
     for (int i = 0; i < 4; ++i) {
         const uint32_t mstart = rd32(prog_hdr + 0x240 + i * 0x10);
@@ -995,6 +1109,7 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
             exefs_enc = (fsh[4] != 1);
         } else if (fsh[2] == 0 && romfs_sec < 0 && std::memcmp(fsh + 0x08, "IVFC", 4) == 0) {
             romfs_sec = i;
+            romfs_sec_base = sec_base;
             romfs_off = sec_base + rd64(fsh + 0x90);
             romfs_size = rd64(fsh + 0x98);
             romfs_enc = (fsh[4] != 1);
@@ -1003,6 +1118,81 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
     if (exefs_sec < 0 || exefs_size < 0x10) {
         error = "Seção ExeFS não encontrada no NCA do jogo";
         return false;
+    }
+
+    // Optional Switch 1 Update NSP (single or split 00/01/...): replaces ExeFS and applies BKTR patch over base RomFS
+    bool has_upd = false, upd_is_bktr = false;
+    Entry upd_entry{};
+    uint8_t upd_hdr[0xC00]{}, upd_key[16]{};
+    int upd_exefs_sec = -1, upd_romfs_sec = -1;
+    uint64_t upd_exefs_off = 0, upd_exefs_size = 0, upd_romfs_sec_base = 0, upd_romfs_rel_off = 0, upd_romfs_size = 0;
+    bool upd_exefs_enc = true, upd_romfs_enc = true;
+    if (update_input && !prog_is_ncz) {
+        std::vector<Entry> uentries;
+        std::string uerr;
+        if (!parse_container_entries(*update_input, uentries, uerr)) {
+            error = "Update inválido: " + uerr;
+            return false;
+        }
+        std::map<std::array<uint8_t, 16>, std::array<uint8_t, 16>> utickets;
+        collect_tickets(*update_input, uentries, utickets);
+        const uint64_t base_tid = rd64(prog_hdr + 0x210) & ~0xFFFull;
+        for (const auto& e : uentries) {
+            const std::string low = lower_ascii(e.name);
+            if (low.size() <= 4 || low.substr(low.size() - 4) != ".nca" || e.size < 0xC00) continue;
+            auto hdr = update_input->read(e.offset, 0xC00);
+            aes128_xts_decrypt(keys.header_key.data(), 0, hdr.data(), hdr.size());
+            if (std::memcmp(hdr.data() + 0x200, "NCA3", 4) != 0 && std::memcmp(hdr.data() + 0x200, "NCA2", 4) != 0) continue;
+            const uint64_t tid = rd64(hdr.data() + 0x210);
+            if ((tid & ~0xFFFull) != base_tid) continue;
+            const uint8_t ctype = hdr[0x205];
+            if (ctype == 0 && (!has_upd || e.size > upd_entry.size)) {
+                upd_entry = e;
+                std::memcpy(upd_hdr, hdr.data(), 0xC00);
+                has_upd = true;
+            } else if (ctype == 2) {
+                uint8_t ckey[16]{};
+                if (derive_nca_body_key(hdr.data(), keys, utickets, ckey)) {
+                    Sw1Metadata umeta;
+                    if (extract_control_romfs(*update_input, e.offset, hdr.data(), ckey, umeta)) {
+                        if (!umeta.display_version.empty()) ctrl_meta.display_version = umeta.display_version;
+                        if (umeta.save_size > ctrl_meta.save_size) ctrl_meta.save_size = umeta.save_size;
+                        if (umeta.journal_size > ctrl_meta.journal_size) ctrl_meta.journal_size = umeta.journal_size;
+                        if (!umeta.icon.empty()) ctrl_meta.icon = std::move(umeta.icon);
+                    }
+                }
+            }
+        }
+        if (has_upd) {
+            if (!derive_nca_body_key(upd_hdr, keys, utickets, upd_key)) {
+                error = "Chave do update ausente em prod.keys (titlekek/key_area_key_application)";
+                return false;
+            }
+            for (int i = 0; i < 4; ++i) {
+                const uint32_t mstart = rd32(upd_hdr + 0x240 + i * 0x10);
+                const uint32_t mend = rd32(upd_hdr + 0x244 + i * 0x10);
+                if (mend <= mstart) continue;
+                const uint8_t* fsh = upd_hdr + 0x400 + i * 0x200;
+                const uint64_t sec_base = uint64_t(mstart) * 0x200;
+                if (fsh[2] == 1 && upd_exefs_sec < 0) {
+                    upd_exefs_sec = i;
+                    upd_exefs_off = sec_base + rd64(fsh + 0x40);
+                    upd_exefs_size = rd64(fsh + 0x48);
+                    upd_exefs_enc = (fsh[4] != 1);
+                } else if (fsh[2] == 0 && upd_romfs_sec < 0 && std::memcmp(fsh + 0x08, "IVFC", 4) == 0) {
+                    upd_romfs_sec = i;
+                    upd_romfs_sec_base = sec_base;
+                    upd_romfs_rel_off = rd64(fsh + 0x90);
+                    upd_romfs_size = rd64(fsh + 0x98);
+                    upd_romfs_enc = (fsh[4] != 1);
+                    upd_is_bktr = BktrPatch::is_bktr(fsh);
+                }
+            }
+            if (upd_exefs_sec < 0) {
+                error = "Seção ExeFS não encontrada no update";
+                return false;
+            }
+        }
     }
 
     // Extract directly into out_dir (writing info.txt last as the completion marker)
@@ -1029,10 +1219,14 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
             if (ic) ic.write(reinterpret_cast<const char*>(ctrl_meta.icon.data()), static_cast<std::streamsize>(ctrl_meta.icon.size()));
         }
 
-        const uint64_t total_bytes = exefs_size + romfs_size;
+        const uint64_t eff_exefs_size = has_upd ? upd_exefs_size : exefs_size;
+        const uint64_t eff_romfs_size = (has_upd && upd_romfs_sec >= 0) ? upd_romfs_size : romfs_size;
+        const uint64_t total_bytes = eff_exefs_size + eff_romfs_size;
         uint64_t done_bytes = 0, last_report_bytes = 0;
         uint32_t files_done = 0;
         CachedReader reader(input);
+        std::unique_ptr<CachedReader> upd_reader_ptr;
+        if (has_upd && update_input) upd_reader_ptr = std::make_unique<CachedReader>(*update_input);
         std::vector<uint8_t> buf(4u << 20);
         std::vector<uint8_t> tmp((4u << 20) + 32);
 
@@ -1209,19 +1403,25 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
             return false;
 #endif
         } else {
-        // 1) Extract ExeFS (PFS0)
-        if (progress) progress(fmt_progress("Extraindo ExeFS", 0, total_bytes, 0), 0.0);
-        const uint8_t* exefs_ctr = prog_hdr + 0x400 + exefs_sec * 0x200 + 0x140;
+        // 1) Extract ExeFS (PFS0) — from update when paired, otherwise from base
+        CachedReader& exefs_r = (has_upd && upd_reader_ptr) ? *upd_reader_ptr : reader;
+        const uint64_t exefs_nca_off = has_upd ? upd_entry.offset : prog_entry.offset;
+        const uint64_t cur_exefs_off = has_upd ? upd_exefs_off : exefs_off;
+        const uint8_t* cur_exefs_key = has_upd ? upd_key : body_key;
+        const uint8_t* exefs_ctr = has_upd ? (upd_hdr + 0x400 + upd_exefs_sec * 0x200 + 0x140)
+                                           : (prog_hdr + 0x400 + exefs_sec * 0x200 + 0x140);
+        const bool cur_exefs_enc = has_upd ? upd_exefs_enc : exefs_enc;
+        if (progress) progress(fmt_progress(has_upd ? "Extraindo ExeFS (Update)" : "Extraindo ExeFS", 0, total_bytes, 0), 0.0);
         uint8_t phead[0x10]{};
-        read_ctr_cached(reader, prog_entry.offset, exefs_off, body_key, exefs_ctr, phead, sizeof(phead), tmp, exefs_enc);
+        read_ctr_cached(exefs_r, exefs_nca_off, cur_exefs_off, cur_exefs_key, exefs_ctr, phead, sizeof(phead), tmp, cur_exefs_enc);
         if (std::memcmp(phead, "PFS0", 4) != 0) { error = "ExeFS PFS0 inválido"; fs::remove_all(stage, ec); return false; }
         const uint32_t fcount = rd32(phead + 4), str_sz = rd32(phead + 8);
         if (fcount == 0 || fcount > 256 || str_sz > 0x10000) { error = "Tabela ExeFS inválida"; fs::remove_all(stage, ec); return false; }
         const size_t tsz = size_t(fcount) * 0x18 + str_sz;
         std::vector<uint8_t> tbl(tsz);
-        read_ctr_cached(reader, prog_entry.offset, exefs_off + 0x10, body_key, exefs_ctr, tbl.data(), tsz, tmp, exefs_enc);
+        read_ctr_cached(exefs_r, exefs_nca_off, cur_exefs_off + 0x10, cur_exefs_key, exefs_ctr, tbl.data(), tsz, tmp, cur_exefs_enc);
         const uint8_t* strs = tbl.data() + size_t(fcount) * 0x18;
-        const uint64_t pdata = exefs_off + 0x10 + tsz;
+        const uint64_t pdata = cur_exefs_off + 0x10 + tsz;
 
         std::vector<std::string> present_mods;
         for (uint32_t i = 0; i < fcount; ++i) {
@@ -1234,15 +1434,15 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
             const std::string name(reinterpret_cast<const char*>(strs + noff), nlen);
             present_mods.push_back(name);
             const fs::path dst = stage / "exefs" / fs::u8path(name);
-            if (!stream_ctr_to_file(reader, prog_entry.offset, pdata + off, sz, body_key, exefs_ctr, dst,
+            if (!stream_ctr_to_file(exefs_r, exefs_nca_off, pdata + off, sz, cur_exefs_key, exefs_ctr, dst,
                                     buf, tmp, done_bytes, total_bytes, files_done, false, last_report_bytes,
-                                    progress, "Extraindo ExeFS (" + name + ")", error, exefs_enc)) {
+                                    progress, "Extraindo ExeFS (" + name + ")", error, cur_exefs_enc)) {
                 fs::remove_all(stage, ec);
                 return false;
             }
             if (name == "main.npdm" && sz >= 0x80 && sz <= (1u << 20)) {
                 std::vector<uint8_t> npdm(static_cast<size_t>(sz));
-                read_ctr_cached(reader, prog_entry.offset, pdata + off, body_key, exefs_ctr, npdm.data(), npdm.size(), tmp, exefs_enc);
+                read_ctr_cached(exefs_r, exefs_nca_off, pdata + off, cur_exefs_key, exefs_ctr, npdm.data(), npdm.size(), tmp, cur_exefs_enc);
                 parse_npdm_bytes(npdm.data(), npdm.size(), info);
             }
         }
@@ -1256,8 +1456,69 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
             }
         }
 
-        // 2) Extract RomFS (single romfs.bin when < 4 GiB OR on exFAT; loose romfs/ on FAT32 >= 4 GiB)
-        if (romfs_sec >= 0 && romfs_size >= 0x50) {
+        // 2) Extract RomFS — with BKTR patch when update is paired, otherwise base RomFS
+        if (has_upd && upd_romfs_sec >= 0 && upd_romfs_size >= 0x50 && upd_is_bktr) {
+            if (romfs_sec < 0) { error = "Update BKTR exige RomFS do jogo base"; fs::remove_all(stage, ec); return false; }
+            const fs::path romfs_bin = stage / "romfs.bin";
+            if (!can_create_large_file(romfs_bin, upd_romfs_size)) {
+                error = "Update >= 4 GiB requer cartão exFAT";
+                fs::remove_all(stage, ec);
+                return false;
+            }
+            const uint8_t* base_rctr = prog_hdr + 0x400 + romfs_sec * 0x200 + 0x140;
+            const uint8_t* upd_fsh = upd_hdr + 0x400 + upd_romfs_sec * 0x200;
+            const uint8_t* upd_rctr = upd_fsh + 0x140;
+            BktrPatch bktr;
+            if (!bktr.load(*upd_reader_ptr, upd_entry.offset, upd_romfs_sec_base, upd_key, upd_rctr, upd_fsh, upd_romfs_enc, tmp)) {
+                error = "Tabela BKTR do update inválida";
+                fs::remove_all(stage, ec);
+                return false;
+            }
+            info.romfs_is_dir = false;
+            if (progress) progress(fmt_progress("Aplicando Update (RomFS)", done_bytes, total_bytes, 0), double(done_bytes) / double(total_bytes));
+#ifdef _WIN32
+            FILE* out = _wfopen(romfs_bin.c_str(), L"wb");
+#else
+            FILE* out = std::fopen(romfs_bin.c_str(), "wb");
+#endif
+            if (!out) { error = "Falha ao criar romfs.bin"; fs::remove_all(stage, ec); return false; }
+            uint64_t pos = 0;
+            while (pos < upd_romfs_size) {
+                const size_t take = static_cast<size_t>(std::min<uint64_t>(buf.size(), upd_romfs_size - pos));
+                if (!bktr.read(upd_romfs_rel_off + pos, buf.data(), take,
+                               reader, prog_entry.offset, romfs_sec_base, body_key, base_rctr, romfs_enc,
+                               *upd_reader_ptr, upd_entry.offset, upd_romfs_sec_base, upd_key, upd_rctr, upd_romfs_enc, tmp)) {
+                    std::fclose(out);
+                    error = "Falha ao ler trecho BKTR do update";
+                    fs::remove_all(stage, ec);
+                    return false;
+                }
+                if (std::fwrite(buf.data(), 1, take, out) != take) {
+                    std::fclose(out);
+                    error = "Falha ao gravar romfs.bin (cartão cheio?)";
+                    fs::remove_all(stage, ec);
+                    return false;
+                }
+                pos += take;
+                done_bytes += take;
+                if (progress && total_bytes > 0 && (done_bytes - last_report_bytes >= (4u << 20) || done_bytes >= total_bytes)) {
+                    last_report_bytes = done_bytes;
+                    progress(fmt_progress("Aplicando Update (RomFS)", done_bytes, total_bytes, 0), double(done_bytes) / double(total_bytes));
+                }
+            }
+            if (std::fclose(out) != 0) { error = "Falha ao fechar romfs.bin"; fs::remove_all(stage, ec); return false; }
+        } else if (has_upd && upd_romfs_sec >= 0 && upd_romfs_size >= 0x50 && !upd_is_bktr) {
+            const uint8_t* upd_rctr = upd_hdr + 0x400 + upd_romfs_sec * 0x200 + 0x140;
+            const fs::path romfs_bin = stage / "romfs.bin";
+            if (!can_create_large_file(romfs_bin, upd_romfs_size)) { error = "Update >= 4 GiB requer cartão exFAT"; fs::remove_all(stage, ec); return false; }
+            info.romfs_is_dir = false;
+            if (!stream_ctr_to_file(*upd_reader_ptr, upd_entry.offset, upd_romfs_sec_base + upd_romfs_rel_off, upd_romfs_size,
+                                    upd_key, upd_rctr, romfs_bin, buf, tmp, done_bytes, total_bytes, files_done, false,
+                                    last_report_bytes, progress, "Extraindo RomFS (Update)", error, upd_romfs_enc)) {
+                fs::remove_all(stage, ec);
+                return false;
+            }
+        } else if (romfs_sec >= 0 && romfs_size >= 0x50) {
             const uint8_t* romfs_ctr = prog_hdr + 0x400 + romfs_sec * 0x200 + 0x140;
             const fs::path romfs_bin = stage / "romfs.bin";
             if (can_create_large_file(romfs_bin, romfs_size)) {

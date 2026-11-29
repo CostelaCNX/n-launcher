@@ -54,9 +54,11 @@ struct Sw1ExtractInfo {
 using Sw1Progress = std::function<void(const std::string&, double)>;
 
 // Extracts single or split (00, 01, ...) NSP/NSZ/XCI into out_dir (exefs/ + romfs.bin or loose romfs/ for >=4GiB FAT32).
-// If out_dir/info.txt already exists, reuses the extracted game folder immediately.
+// If update_input is provided (single or split update NSP), uses the update's ExeFS and applies its BKTR patch over base RomFS.
+// If out_dir/info.txt already exists and force_reextract is false, reuses the extracted game folder immediately.
 bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::filesystem::path& out_dir,
-                             Sw1ExtractInfo& info, const Sw1Progress& progress, std::string& error);
+                             Sw1ExtractInfo& info, const Sw1Progress& progress, std::string& error,
+                             const Input* update_input = nullptr, bool force_reextract = false);
 
 // Reads an already-extracted game folder (info.txt + main.npdm fallback for NPDM requirements).
 bool read_extracted_sw1_info(const std::filesystem::path& game_dir, Sw1ExtractInfo& info);

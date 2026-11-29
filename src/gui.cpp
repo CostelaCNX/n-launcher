@@ -57,8 +57,8 @@ void Menu::report(std::string t,std::string d,bool b,float f){title=std::move(t)
 void Menu::finish_job(std::string t,std::string d){report(std::move(t),std::move(d));}
 Request Menu::request(Action action){
     if(action==Action::None)return {};
-    if(action==Action::LaunchSw1||action==Action::ListDonors){return {action,games[selected].path,games[selected].id,games[selected].title,{}};}
-    try{auto cfg=game_settings(games[selected]);return {action,games[selected].path,games[selected].id,games[selected].title,{nx2link::parse_memory(cfg["memory"],true),nx2link::parse_memory(cfg["room"],false)}};}
+    if(action==Action::LaunchSw1||action==Action::ListDonors){return {action,games[selected].path,games[selected].id,games[selected].title,{},games[selected].update_path};}
+    try{auto cfg=game_settings(games[selected]);return {action,games[selected].path,games[selected].id,games[selected].title,{nx2link::parse_memory(cfg["memory"],true),nx2link::parse_memory(cfg["room"],false)},games[selected].update_path};}
     catch(const std::exception& e){report(tr("Perfil de memória inválido","Invalid memory profile"),std::string(e.what())+tr(". Abra Memória por jogo para restaurar o automático.",". Open Per-game memory to restore Automatic."));return {};}
 }
 void Menu::open_memory(){
@@ -257,6 +257,7 @@ void Menu::draw(Canvas& c){
             const auto plat_color=g.is_switch1?sw1_color:accent;
             std::string badge=g.is_switch1?(g.format=="xci"?"SW1 · XCI":g.format=="nsz"?"SW1 · NSZ":g.format=="sw1"?tr("SW1 · PRONTO","SW1 · READY"):"SW1 · NSP"):"SW2 · NUP";
             if(g.parts>1)badge+=" · "+std::to_string(g.parts)+tr("P","P");
+            if(!g.update_path.empty())badge+=" · +UPD";
             text(c,x+16,y+180,badge,12,plat_color);
             text(c,x+202,y+180,g.id.empty()?tr("ID indisponível","ID unavailable"):g.id,11,muted);
         }
@@ -308,7 +309,7 @@ void Menu::draw(Canvas& c){
             text(c,270,175,tr("Opções do jogo","Game options"),28);text(c,270,210,fit(g.title,730,18),18,muted);
             const char* rows[]={
                 g.format!="nup"?tr("Doador (LayeredFS)","Donor title (LayeredFS)"):tr("Memória por jogo","Per-game memory"),
-                g.format!="nup"?tr("Extrair jogo sem iniciar","Extract game without launching"):tr("Preparar e verificar jogo","Prepare and verify game"),
+                g.format!="nup"?(!g.update_path.empty()?tr("Aplicar atualização / Re-extrair","Apply update / Re-extract"):tr("Extrair jogo sem iniciar","Extract game without launching")):tr("Preparar e verificar jogo","Prepare and verify game"),
                 can_del_src?tr("Excluir arquivo original (.nsp/.xci/.nsz)","Delete original file (.nsp/.xci/.nsz)"):tr("Conferir integridade do índice","Inspect index integrity"),
                 tr("Testar carregador da sessão","Test session loader"),
                 tr("Ver registros da última operação","View last operation logs"),

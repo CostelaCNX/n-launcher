@@ -100,12 +100,16 @@ void work(void* arg){
                 job.sw1_home=job.sw1_data+"/game";
                 job.sw1_saves=job.sw1_data+"/lfs-save";
                 job.sw1_name=job.request.title.empty()?tid:job.request.title;
+                std::unique_ptr<nx2link::Input> upd_in;
+                if(!job.request.update_path.empty()){
+                    upd_in=std::make_unique<nx2link::Input>(std::filesystem::u8path(Flow::OnCard(job.request.update_path)));
+                }
                 std::string eerr;
                 if(!nx2link::extract_sw1_for_layered(input,keys,std::filesystem::u8path(job.sw1_home),job.sw1_info,
                     [&](const std::string& step,double frac){
                         if(job.cancel.load())throw std::runtime_error(job.tr("Extração cancelada. O arquivo original foi preservado.","Extraction canceled. The original file was preserved."));
                         job.status(step);job.fraction.store(float(frac));
-                    },eerr))throw std::runtime_error(eerr);
+                    },eerr,upd_in.get(),!launch_after))throw std::runtime_error(eerr);
             }
             job.result=launch_after
                 ?job.tr("Jogo pronto para iniciar via LayeredFS.","Game ready to launch via LayeredFS.")
