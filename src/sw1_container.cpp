@@ -972,8 +972,11 @@ struct BktrPatch {
         }
         std::vector<uint8_t> c(static_cast<size_t>(sub_sz));
         read_ctr_cached(upd_reader, upd_nca_off, upd_sec_base + sub_off, upd_key, upd_ctr, c.data(), c.size(), tmp, upd_enc);
-        if (tables_were_enc) ctr_decrypt_buf(c, sub_off);
-        const uint32_t cb = rd32(c.data() + 4);
+        uint32_t cb = rd32(c.data() + 4);
+        if (!upd_enc && (tables_were_enc || rd32(c.data()) != 0 || cb == 0 || cb > 1024 || size_t(0x4000) * cb + 0x10 > c.size())) {
+            ctr_decrypt_buf(c, sub_off);
+            cb = rd32(c.data() + 4);
+        }
         ctrs.clear();
         for (uint32_t b = 0; b < cb; ++b) {
             const size_t at = size_t(0x4000) * (b + 1);
