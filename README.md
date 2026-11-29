@@ -3,13 +3,14 @@
 [![Build](https://github.com/davidkalil10/n-launcher/actions/workflows/build.yml/badge.svg)](https://github.com/davidkalil10/n-launcher/actions/workflows/build.yml)
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20%40davidkalil10-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/davidkalil10)
 
-Nintendo Switch 2 homebrew for preparing and launching NUP backups directly on the console, without building a separate NRO for each game on a PC. The same browser accepts **single-file NUPs** and **split `.nup` folders containing `00`, `01`, …**.
+Nintendo Switch 2 homebrew for preparing and launching **Switch 2 NUP** backups and **(experimental) Switch 1 `.nsp` / `.xci`** backups directly on the console, without building a separate NRO for each game on a PC. The same browser accepts **single-file NUP/NSP/XCI** and **split folders containing `00`, `01`, …**.
 
 <img src="docs/images/icon.jpg" alt="N Launcher application icon" width="128">
 
 ## Current status
 
-- **In-app updates:** automatic startup checks and in-console installation through `0.0.22` have been validated. Game data, memory profiles and saves are preserved.
+- **In-app updates:** automatic startup checks and in-console installation through `0.0.23` have been validated. Game data, memory profiles and saves are preserved.
+- **Experimental Switch 1 NSP/XCI support:** starting with `0.0.23`, Switch 1 `.nsp` and `.xci` games (single-file and split `00`/`01`/`02`…) can be extracted on-console using your `prod.keys` and launched via **kaiHEN 20261128.1+ LayeredFS**.
 - **Experimental status:** N Launcher remains experimental. Compatibility and validation results apply to the individual titles, host titles and features tested.
 
 ## Confirmed compatibility
@@ -24,8 +25,22 @@ Nintendo Switch 2 homebrew for preparing and launching NUP backups directly on t
 | **Fast Fusion** | NUP | Working | 0.0.17 | Validated on console. |
 | **Super Mario Bros. Wonder** | NUP | Working | 0.0.17 | Validated on console. |
 | **Red Dead Redemption (Nintendo Switch 2 Edition)** | Split NUP | Working | 0.0.22 | Validated on console (boots past language selection into gameplay after `nn::fs::GetEntryType` save remount and path-sanitization fixes). |
+| **The Legend of Zelda: Link's Awakening** | SW1 · NSP (LayeredFS) | Working | 0.0.23 | Experimental Switch 1 LayeredFS validated on console using **Pokémon Sword** as donor host (`kaiHEN 20261128.1`). |
+| **Kynseed** | SW1 · NSP (LayeredFS) | Working | 0.0.23 | Experimental Switch 1 LayeredFS validated on console using **Pokémon Sword** as donor host (`kaiHEN 20261128.1`). |
 | **Mario Kart World** | Split NUP | Not working yet (host-limited) | 0.0.17 | Initializes CPU, audio, shaders and NVN buffers, but requires a host title with at least **192 MB Remote Memory** and **64 MB System Resource** (aborts on 48–64 MB hosts). |
 | **Mario Tennis Fever** | Split NUP | Not working yet | 0.0.22 | Loads RomFS and its dynamic `.nro` module via `ldr:ro`, then faults during dynamic module initialization. |
+
+## Switch 1 NSP / XCI support (Experimental — LayeredFS)
+
+Starting with `0.0.23`, N Launcher displays Switch 1 `.nsp` and `.xci` backups (single-file or split `00`/`01`/`02`…) alongside Switch 2 NUPs with blue **`SW1 · NSP`** / **`SW1 · XCI`** badges, covers and titles.
+
+- **Requirements:** the **latest version of kaiHEN (`20261128.1` or newer)** active in your jailbreak (with LayeredFS enabled), your console's **`prod.keys`** placed at `/switch/prod.keys` (or `/switch/n-launcher/prod.keys`), and a compatible Switch 1 donor title (installed or game card, e.g. **Pokémon Sword**). An **exFAT** SD card is recommended for games whose `romfs.bin` is 4 GiB or larger.
+- **Choosing a donor host:** press **Y → Donor (LayeredFS)** on any Switch 1 title to select a specific donor host (or leave on **Automatic**). Exploit entrypoints (`SmileBASIC 4`, `Seedsow Lullaby`), `Pokémon HOME` and incompatible Switch 2 Editions are automatically protected from being used as donors.
+- **How saves work:** before launching, N Launcher backs up the donor title's save to `sdmc:/nx2/.donor-saves/<donor_id>/` and swaps in the Switch 1 game's own save from `sdmc:/switch/n-launcher/<title_id>/lfs-save/`. Your Switch 1 game's save follows the game even if you later change donor hosts.
+
+> [!IMPORTANT]
+> **ALWAYS reopen N Launcher after closing a Switch 1 (LayeredFS) game!**
+> When you reopen N Launcher, it automatically saves your Switch 1 game's progress back to `sdmc:/switch/n-launcher/<title_id>/lfs-save/` and **restores the donor host title's original files and original save data**. Do **not** launch the donor host title directly from the HOME menu before reopening N Launcher first, or you may overwrite or lose progress on the donor title!
 
 ## Installation and updates
 
@@ -44,7 +59,7 @@ The application interface supports **Português** and **English**, switchable an
 | **− — Folder** | Choose the folder containing your NUPs. The selection is saved; games do not need to be moved. |
 | **D-pad** | Navigate the library. |
 | **A — Play** | Verify and prepare the required data, then start the generic loader. |
-| **Y — Options** | Open per-game memory settings, prepare without launching, inspect a NUP or view logs. |
+| **Y — Options** | Open per-game memory settings (Switch 2 NUP), choose the LayeredFS donor host (Switch 1 NSP/XCI), prepare without launching, inspect a file or view logs. |
 | **X — Refresh** | Refresh the library. |
 | **L — App settings** | Toggle startup update checks, switch language (Português / English), or opt into the **Test (Beta)** update channel. |
 | **R — Updates** | Check for and install public N Launcher releases. |
@@ -118,7 +133,7 @@ If you find **N Launcher** useful, consider buying me a coffee to support contin
 
 Maintained by **David Kalil Braga ([@davidkalil10](https://github.com/davidkalil10))**.
 
-- [Olmectron/nx2-flow](https://github.com/Olmectron/nx2-flow): generic loader 0.1.7 (from release 0.2.6) and ZBIC transcoder, MIT; menu components 0.2.2, GPL-2.0-or-later. Revision and hashes are pinned in `config/flow.json`; adaptations are generated separately.
+- [Olmectron/nx2-flow](https://github.com/Olmectron/nx2-flow): special thanks to **Olmectron** for the original project — generic loader 0.1.7 (from release 0.2.6), ZBIC transcoder (MIT), menu components (GPL-2.0-or-later), and the LayeredFS donor/save-swap architecture (`v0.3.0` / `nx2-layered`, GPL-2.0-or-later / MIT) that made Switch 1 LayeredFS support possible. Revision and hashes are pinned in `config/flow.json`; adaptations are generated separately.
 - [ptichalouf / nx2-flow PR #44](https://github.com/Olmectron/nx2-flow/pull/44): bounded lock backoff that lets lower-priority threads finish file reads/decompression; MIT helper pinned in `config/runtime-lock-fix.json`.
 - [nx2-relink](https://github.com/Olmectron/nx2-relink) and [nx-relink](https://github.com/Olmectron/nx-relink): MIT runtime and relinker; reference version 0.1.12, including the audio fix, is pinned in `config/upstream.json`.
 - [Toronja](https://github.com/Olmectron/toronja), Azahar Emulator Project and PalindromicBreadLoaf: origins of the graphics components; GPL notices are preserved.
