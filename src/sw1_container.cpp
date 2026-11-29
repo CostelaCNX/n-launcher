@@ -924,14 +924,40 @@ struct BktrPatch {
 
     bool load(CachedReader& upd_reader, uint64_t upd_nca_off, uint64_t upd_sec_base,
               const uint8_t upd_key[16], const uint8_t upd_ctr[8], const uint8_t* fsh,
-              bool upd_enc, std::vector<uint8_t>& tmp) {
+              bool upd_enc, std::vector<uint8_t>& tmp, uint64_t ctr_sec_base = 0) {
         if (!is_bktr(fsh)) return false;
         const uint64_t rel_off = rd64(fsh + 0x100), rel_sz = rd64(fsh + 0x108);
         const uint64_t sub_off = rd64(fsh + 0x120), sub_sz = rd64(fsh + 0x128);
         if (rel_sz < 0x10 || rel_sz > (32u << 20) || sub_sz < 0x10 || sub_sz > (32u << 20)) return false;
+        auto ctr_decrypt_buf = [&](std::vector<uint8_t>& data, uint64_t sec_rel_off) {
+            const uint64_t nca_pos = ctr_sec_base + sec_rel_off;
+            const uint64_t aligned = nca_pos & ~15ull;
+            const size_t skip = static_cast<size_t>(nca_pos - aligned);
+            const size_t total = ((skip + data.size()) + 15) & ~size_t(15);
+            std::vector<uint8_t> work(total, 0);
+            std::memcpy(work.data() + skip, data.data(), data.size());
+            uint8_t iv[16]{};
+            for (int i = 0; i < 8; ++i) iv[i] = upd_ctr[7 - i];
+            const uint64_t blk = aligned >> 4;
+            for (int i = 0; i < 8; ++i) iv[8 + i] = uint8_t(blk >> (56 - i * 8));
+#ifdef __SWITCH2__
+            Aes128CtrContext ctx;
+            aes128CtrContextCreate(&ctx, upd_key, iv);
+            aes128CtrCrypt(&ctx, work.data(), work.data(), total);
+#else
+            aes128_ctr_crypt(upd_key, iv, work.data(), total);
+#endif
+            std::memcpy(data.data(), work.data() + skip, data.size());
+        };
         std::vector<uint8_t> t(static_cast<size_t>(rel_sz));
         read_ctr_cached(upd_reader, upd_nca_off, upd_sec_base + rel_off, upd_key, upd_ctr, t.data(), t.size(), tmp, upd_enc);
-        const uint32_t buckets = rd32(t.data() + 4);
+        uint32_t buckets = rd32(t.data() + 4);
+        bool tables_were_enc = false;
+        if (!upd_enc && (buckets == 0 || buckets > 1024 || size_t(0x4000) * (buckets + 1) > t.size())) {
+            ctr_decrypt_buf(t, rel_off);
+            buckets = rd32(t.data() + 4);
+            tables_were_enc = true;
+        }
         patched_size = rd64(t.data() + 8);
         relocs.clear();
         for (uint32_t b = 0; b < buckets; ++b) {
@@ -946,6 +972,7 @@ struct BktrPatch {
         }
         std::vector<uint8_t> c(static_cast<size_t>(sub_sz));
         read_ctr_cached(upd_reader, upd_nca_off, upd_sec_base + sub_off, upd_key, upd_ctr, c.data(), c.size(), tmp, upd_enc);
+        if (tables_were_enc) ctr_decrypt_buf(c, sub_off);
         const uint32_t cb = rd32(c.data() + 4);
         ctrs.clear();
         for (uint32_t b = 0; b < cb; ++b) {
@@ -1619,7 +1646,7 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
             const uint8_t* upd_fsh = upd_hdr + 0x400 + upd_romfs_sec * 0x200;
             const uint8_t* upd_rctr = upd_fsh + 0x140;
             BktrPatch bktr;
-            if (!bktr.load(ur, u_nca, u_sec, upd_key, upd_rctr, upd_fsh, u_enc, tmp)) {
+            if (!bktr.load(ur, u_nca, u_sec, upd_key, upd_rctr, upd_fsh, u_enc, tmp, upd_romfs_sec_base)) {
                 error = "Tabela BKTR do update inválida";
                 fs::remove_all(stage, ec);
                 return false;
