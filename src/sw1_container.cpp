@@ -622,36 +622,169 @@ bool derive_nca_body_key(const uint8_t hdr[0xC00], const KeySet& keys,
     return true;
 }
 
-bool stream_ctr_to_file(const Input& in, uint64_t nca_base, uint64_t rel_off, uint64_t size,
+struct CachedReader {
+    const Input& in;
+    std::vector<FILE*> handles;
+    explicit CachedReader(const Input& input) : in(input), handles(input.parts().size(), nullptr) {}
+    ~CachedReader() {
+        for (FILE* f : handles) if (f) std::fclose(f);
+    }
+    void read(uint64_t offset, void* output, size_t count) {
+        if (count == 0) return;
+        const auto& parts = in.parts();
+        if (offset > in.size() || count > in.size() - offset) throw std::runtime_error("Truncated input");
+        auto* out = static_cast<char*>(output);
+        auto it = std::upper_bound(parts.begin(), parts.end(), offset,
+                                   [](uint64_t at, const Part& p) { return at < p.start; });
+        if (it != parts.begin()) --it;
+        size_t idx = static_cast<size_t>(it - parts.begin());
+        while (count > 0 && idx < parts.size()) {
+            const auto& part = parts[idx];
+            const uint64_t local = offset - part.start;
+            const size_t take = static_cast<size_t>(std::min<uint64_t>(count, part.size - local));
+            if (!handles[idx]) {
+#ifdef _WIN32
+                handles[idx] = _wfopen(part.path.c_str(), L"rb");
+#else
+                handles[idx] = std::fopen(part.path.c_str(), "rb");
+#endif
+                if (!handles[idx]) throw std::runtime_error("Cannot open input part");
+            }
+#ifdef _WIN32
+            if (_fseeki64(handles[idx], static_cast<long long>(local), SEEK_SET) != 0)
+                throw std::runtime_error("Seek failed on input part");
+#else
+            if (fseeko(handles[idx], static_cast<off_t>(local), SEEK_SET) != 0)
+                throw std::runtime_error("Seek failed on input part");
+#endif
+            if (std::fread(out, 1, take, handles[idx]) != take)
+                throw std::runtime_error("Short read on input part");
+            offset += take;
+            out += take;
+            count -= take;
+            ++idx;
+        }
+    }
+};
+
+void read_ctr_cached(CachedReader& reader, uint64_t nca_base, uint64_t rel_off, const uint8_t key[16],
+                     const uint8_t upper_ctr[8], uint8_t* dst, size_t size, std::vector<uint8_t>& tmp) {
+    if (size == 0) return;
+    const uint64_t aligned = rel_off & ~15ull;
+    const size_t skip = static_cast<size_t>(rel_off - aligned);
+    const size_t total = ((skip + size) + 15) & ~size_t(15);
+    if (tmp.size() < total) tmp.resize(total);
+    const uint64_t avail = reader.in.size() > nca_base + aligned ? reader.in.size() - (nca_base + aligned) : 0;
+    const size_t to_read = static_cast<size_t>(std::min<uint64_t>(total, avail));
+    if (to_read < skip + size) throw std::runtime_error("Truncated NCA section");
+    reader.read(nca_base + aligned, tmp.data(), to_read);
+    if (to_read < total) std::memset(tmp.data() + to_read, 0, total - to_read);
+    uint8_t iv[16]{};
+    for (int i = 0; i < 8; ++i) iv[i] = upper_ctr[7 - i];
+    const uint64_t blk = aligned >> 4;
+    for (int i = 0; i < 8; ++i) iv[8 + i] = uint8_t(blk >> (56 - i * 8));
+#ifdef __SWITCH2__
+    Aes128CtrContext ctx;
+    aes128CtrContextCreate(&ctx, key, iv);
+    aes128CtrCrypt(&ctx, tmp.data(), tmp.data(), total);
+#else
+    aes128_ctr_crypt(key, iv, tmp.data(), total);
+#endif
+    std::memcpy(dst, tmp.data() + skip, size);
+}
+
+std::string fmt_progress(const std::string& label, uint64_t done, uint64_t total, uint32_t files_done) {
+    const unsigned pct = total > 0 ? static_cast<unsigned>(std::min<uint64_t>(100, (done * 100) / total)) : 0;
+    char buf[160];
+    if (files_done > 0) {
+        std::snprintf(buf, sizeof(buf), "%s · %u%% · %llu / %llu MB · %u arqs",
+                      label.c_str(), pct,
+                      static_cast<unsigned long long>(done >> 20),
+                      static_cast<unsigned long long>((total + (1ull << 20) - 1) >> 20),
+                      files_done);
+    } else {
+        std::snprintf(buf, sizeof(buf), "%s · %u%% · %llu / %llu MB",
+                      label.c_str(), pct,
+                      static_cast<unsigned long long>(done >> 20),
+                      static_cast<unsigned long long>((total + (1ull << 20) - 1) >> 20));
+    }
+    return buf;
+}
+
+bool stream_ctr_to_file(CachedReader& reader, uint64_t nca_base, uint64_t rel_off, uint64_t size,
                         const uint8_t key[16], const uint8_t upper_ctr[8], const std::filesystem::path& dst,
-                        uint64_t& done_bytes, uint64_t total_bytes, const Sw1Progress& progress,
+                        std::vector<uint8_t>& buf, std::vector<uint8_t>& tmp,
+                        uint64_t& done_bytes, uint64_t total_bytes, uint32_t& files_done, bool count_files,
+                        uint64_t& last_report_bytes, const Sw1Progress& progress,
                         const std::string& label, std::string& error) {
-    std::error_code ec;
-    std::filesystem::create_directories(dst.parent_path(), ec);
-    std::ofstream out(dst, std::ios::binary);
+#ifdef _WIN32
+    FILE* out = _wfopen(dst.c_str(), L"wb");
+#else
+    FILE* out = std::fopen(dst.c_str(), "wb");
+#endif
     if (!out) { error = "Falha ao criar arquivo: " + dst.filename().u8string(); return false; }
-    constexpr size_t kChunk = 1u << 20;
-    std::vector<uint8_t> buf(kChunk);
+    const size_t chunk = buf.size();
     uint64_t pos = 0;
     while (pos < size) {
-        const size_t take = static_cast<size_t>(std::min<uint64_t>(kChunk, size - pos));
-        read_ctr_range(in, nca_base, rel_off + pos, key, upper_ctr, buf.data(), take);
-        out.write(reinterpret_cast<const char*>(buf.data()), static_cast<std::streamsize>(take));
-        if (!out) { error = "Falha ao gravar no SD (espaço insuficiente?)"; return false; }
+        const size_t take = static_cast<size_t>(std::min<uint64_t>(chunk, size - pos));
+        read_ctr_cached(reader, nca_base, rel_off + pos, key, upper_ctr, buf.data(), take, tmp);
+        if (std::fwrite(buf.data(), 1, take, out) != take) {
+            std::fclose(out);
+            error = "Falha ao gravar no SD (espaço insuficiente ou limite FAT32?)";
+            return false;
+        }
         pos += take;
         done_bytes += take;
-        if (progress && total_bytes > 0) {
-            progress(label, double(done_bytes) / double(total_bytes));
+        if (progress && total_bytes > 0 && (done_bytes - last_report_bytes >= (4u << 20) || done_bytes >= total_bytes)) {
+            last_report_bytes = done_bytes;
+            progress(fmt_progress(label, done_bytes, total_bytes, count_files ? files_done : 0),
+                     double(done_bytes) / double(total_bytes));
+        }
+    }
+    if (std::fclose(out) != 0) {
+        error = "Falha ao fechar arquivo gravado no SD";
+        return false;
+    }
+    if (count_files) {
+        ++files_done;
+        if (progress && total_bytes > 0 && (files_done % 25 == 0)) {
+            last_report_bytes = done_bytes;
+            progress(fmt_progress(label, done_bytes, total_bytes, files_done),
+                     double(done_bytes) / double(total_bytes));
         }
     }
     return true;
 }
 
-bool extract_loose_romfs_dir(const Input& in, uint64_t nca_base, uint64_t romfs_off, uint64_t data_off,
+bool can_create_large_file(const std::filesystem::path& path, uint64_t size) {
+    if (size < 0xFFFFF000ull) return true;
+#ifdef __SWITCH2__
+    // Probe FAT32 vs exFAT directly via Horizon FS: FAT32 rejects files >= 4 GiB immediately.
+    FsFileSystem* sd = fsdevGetDeviceFileSystem("sdmc");
+    if (!sd) return false;
+    std::string p = path.u8string();
+    if (p.rfind("sdmc:", 0) == 0) p = p.substr(5);
+    if (p.empty() || p[0] != '/') return false;
+    fsFsDeleteFile(sd, p.c_str());
+    Result rc = fsFsCreateFile(sd, p.c_str(), static_cast<s64>(size), 0);
+    if (R_SUCCEEDED(rc)) {
+        fsFsDeleteFile(sd, p.c_str());
+        return true;
+    }
+    return false;
+#else
+    (void)path;
+    return false;
+#endif
+}
+
+bool extract_loose_romfs_dir(CachedReader& reader, uint64_t nca_base, uint64_t romfs_off, uint64_t data_off,
                              const std::vector<uint8_t>& dirs, const std::vector<uint8_t>& files,
                              uint32_t dir_off, const std::filesystem::path& cur_dir,
                              const uint8_t key[16], const uint8_t upper_ctr[8],
-                             uint64_t& done_bytes, uint64_t total_bytes, const Sw1Progress& progress,
+                             std::vector<uint8_t>& buf, std::vector<uint8_t>& tmp,
+                             uint64_t& done_bytes, uint64_t total_bytes, uint32_t& files_done,
+                             uint64_t& last_report_bytes, const Sw1Progress& progress,
                              std::string& error) {
     if (dir_off == 0xFFFFFFFFu || dir_off + 0x18 > dirs.size()) return true;
     std::error_code ec;
@@ -666,9 +799,9 @@ bool extract_loose_romfs_dir(const Input& in, uint64_t nca_base, uint64_t romfs_
         const uint32_t nlen = rd32(fe + 0x1C);
         if (foff + 0x20 + nlen <= files.size() && nlen > 0) {
             const std::string name(reinterpret_cast<const char*>(fe + 0x20), nlen);
-            if (!stream_ctr_to_file(in, nca_base, romfs_off + data_off + rel, sz, key, upper_ctr,
-                                    cur_dir / std::filesystem::u8path(name), done_bytes, total_bytes,
-                                    progress, "Extraindo RomFS (FAT32)…", error)) {
+            if (!stream_ctr_to_file(reader, nca_base, romfs_off + data_off + rel, sz, key, upper_ctr,
+                                    cur_dir / std::filesystem::u8path(name), buf, tmp, done_bytes, total_bytes,
+                                    files_done, true, last_report_bytes, progress, "Extraindo RomFS (FAT32)", error)) {
                 return false;
             }
         }
@@ -682,9 +815,10 @@ bool extract_loose_romfs_dir(const Input& in, uint64_t nca_base, uint64_t romfs_
         const uint32_t nlen = rd32(de + 0x14);
         if (child + 0x18 + nlen <= dirs.size() && nlen > 0) {
             const std::string name(reinterpret_cast<const char*>(de + 0x18), nlen);
-            if (!extract_loose_romfs_dir(in, nca_base, romfs_off, data_off, dirs, files, child,
+            if (!extract_loose_romfs_dir(reader, nca_base, romfs_off, data_off, dirs, files, child,
                                          cur_dir / std::filesystem::u8path(name), key, upper_ctr,
-                                         done_bytes, total_bytes, progress, error)) {
+                                         buf, tmp, done_bytes, total_bytes, files_done, last_report_bytes,
+                                         progress, error)) {
                 return false;
             }
         }
@@ -816,19 +950,23 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
         info.journal_size = ctrl_meta.journal_size;
 
         const uint64_t total_bytes = exefs_size + romfs_size;
-        uint64_t done_bytes = 0;
+        uint64_t done_bytes = 0, last_report_bytes = 0;
+        uint32_t files_done = 0;
+        CachedReader reader(input);
+        std::vector<uint8_t> buf(4u << 20);
+        std::vector<uint8_t> tmp((4u << 20) + 32);
 
         // 1) Extract ExeFS (PFS0)
-        if (progress) progress("Extraindo ExeFS…", 0.0);
+        if (progress) progress(fmt_progress("Extraindo ExeFS", 0, total_bytes, 0), 0.0);
         const uint8_t* exefs_ctr = prog_hdr + 0x400 + exefs_sec * 0x200 + 0x140;
         uint8_t phead[0x10]{};
-        read_ctr_range(input, prog_entry.offset, exefs_off, body_key, exefs_ctr, phead, sizeof(phead));
+        read_ctr_cached(reader, prog_entry.offset, exefs_off, body_key, exefs_ctr, phead, sizeof(phead), tmp);
         if (std::memcmp(phead, "PFS0", 4) != 0) { error = "ExeFS PFS0 inválido"; fs::remove_all(stage, ec); return false; }
         const uint32_t fcount = rd32(phead + 4), str_sz = rd32(phead + 8);
         if (fcount == 0 || fcount > 256 || str_sz > 0x10000) { error = "Tabela ExeFS inválida"; fs::remove_all(stage, ec); return false; }
         const size_t tsz = size_t(fcount) * 0x18 + str_sz;
         std::vector<uint8_t> tbl(tsz);
-        read_ctr_range(input, prog_entry.offset, exefs_off + 0x10, body_key, exefs_ctr, tbl.data(), tsz);
+        read_ctr_cached(reader, prog_entry.offset, exefs_off + 0x10, body_key, exefs_ctr, tbl.data(), tsz, tmp);
         const uint8_t* strs = tbl.data() + size_t(fcount) * 0x18;
         const uint64_t pdata = exefs_off + 0x10 + tsz;
 
@@ -843,14 +981,15 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
             const std::string name(reinterpret_cast<const char*>(strs + noff), nlen);
             present_mods.push_back(name);
             const fs::path dst = stage / "exefs" / fs::u8path(name);
-            if (!stream_ctr_to_file(input, prog_entry.offset, pdata + off, sz, body_key, exefs_ctr, dst,
-                                    done_bytes, total_bytes, progress, "Extraindo ExeFS (" + name + ")…", error)) {
+            if (!stream_ctr_to_file(reader, prog_entry.offset, pdata + off, sz, body_key, exefs_ctr, dst,
+                                    buf, tmp, done_bytes, total_bytes, files_done, false, last_report_bytes,
+                                    progress, "Extraindo ExeFS (" + name + ")", error)) {
                 fs::remove_all(stage, ec);
                 return false;
             }
             if (name == "main.npdm" && sz >= 0x10) {
                 uint8_t npdm[0x10]{};
-                read_ctr_range(input, prog_entry.offset, pdata + off, body_key, exefs_ctr, npdm, sizeof(npdm));
+                read_ctr_cached(reader, prog_entry.offset, pdata + off, body_key, exefs_ctr, npdm, sizeof(npdm), tmp);
                 if (std::memcmp(npdm, "META", 4) == 0 && info.kind == 1) {
                     const uint8_t flags = npdm[0x0C];
                     if ((flags & 1) == 0) {
@@ -870,33 +1009,35 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
             }
         }
 
-        // 2) Extract RomFS (romfs.bin if < ~3.98 GiB; loose romfs/ if >= ~3.98 GiB for FAT32 compatibility)
+        // 2) Extract RomFS (single romfs.bin when < 4 GiB OR on exFAT; loose romfs/ on FAT32 >= 4 GiB)
         if (romfs_sec >= 0 && romfs_size >= 0x50) {
             const uint8_t* romfs_ctr = prog_hdr + 0x400 + romfs_sec * 0x200 + 0x140;
-            constexpr uint64_t kFat32SafeLimit = (4ull << 30) - (16ull << 20);
-            if (romfs_size < kFat32SafeLimit) {
+            const fs::path romfs_bin = stage / "romfs.bin";
+            if (can_create_large_file(romfs_bin, romfs_size)) {
                 info.romfs_is_dir = false;
-                if (!stream_ctr_to_file(input, prog_entry.offset, romfs_off, romfs_size, body_key, romfs_ctr,
-                                        stage / "romfs.bin", done_bytes, total_bytes, progress,
-                                        "Extraindo RomFS…", error)) {
+                if (progress) progress(fmt_progress("Extraindo RomFS", done_bytes, total_bytes, 0), double(done_bytes) / double(total_bytes));
+                if (!stream_ctr_to_file(reader, prog_entry.offset, romfs_off, romfs_size, body_key, romfs_ctr,
+                                        romfs_bin, buf, tmp, done_bytes, total_bytes, files_done, false,
+                                        last_report_bytes, progress, "Extraindo RomFS", error)) {
                     fs::remove_all(stage, ec);
                     return false;
                 }
             } else {
                 info.romfs_is_dir = true;
+                if (progress) progress(fmt_progress("Extraindo RomFS (FAT32)", done_bytes, total_bytes, 0), double(done_bytes) / double(total_bytes));
                 uint8_t rhead[0x50]{};
-                read_ctr_range(input, prog_entry.offset, romfs_off, body_key, romfs_ctr, rhead, sizeof(rhead));
+                read_ctr_cached(reader, prog_entry.offset, romfs_off, body_key, romfs_ctr, rhead, sizeof(rhead), tmp);
                 if (rd64(rhead) != 0x50) { error = "Cabeçalho RomFS inválido"; fs::remove_all(stage, ec); return false; }
                 const uint64_t d_off = rd64(rhead + 0x18), d_sz = rd64(rhead + 0x20);
                 const uint64_t f_off = rd64(rhead + 0x38), f_sz = rd64(rhead + 0x40);
                 const uint64_t data_off = rd64(rhead + 0x48);
                 if (d_sz > (32u << 20) || f_sz > (64u << 20)) { error = "Tabelas RomFS muito grandes"; fs::remove_all(stage, ec); return false; }
                 std::vector<uint8_t> dirs(static_cast<size_t>(d_sz)), files(static_cast<size_t>(f_sz));
-                read_ctr_range(input, prog_entry.offset, romfs_off + d_off, body_key, romfs_ctr, dirs.data(), dirs.size());
-                read_ctr_range(input, prog_entry.offset, romfs_off + f_off, body_key, romfs_ctr, files.data(), files.size());
-                if (!extract_loose_romfs_dir(input, prog_entry.offset, romfs_off, data_off, dirs, files, 0,
-                                             stage / "romfs", body_key, romfs_ctr, done_bytes, total_bytes,
-                                             progress, error)) {
+                read_ctr_cached(reader, prog_entry.offset, romfs_off + d_off, body_key, romfs_ctr, dirs.data(), dirs.size(), tmp);
+                read_ctr_cached(reader, prog_entry.offset, romfs_off + f_off, body_key, romfs_ctr, files.data(), files.size(), tmp);
+                if (!extract_loose_romfs_dir(reader, prog_entry.offset, romfs_off, data_off, dirs, files, 0,
+                                             stage / "romfs", body_key, romfs_ctr, buf, tmp, done_bytes, total_bytes,
+                                             files_done, last_report_bytes, progress, error)) {
                     fs::remove_all(stage, ec);
                     return false;
                 }
