@@ -13,6 +13,8 @@ extern "C" { struct CpuWindow; CpuWindow* cpuwinGet(NWindow*); Result cpuwinWait
 #include "nx2link/loader_probe.hpp"
 #include "nx2link/cache.hpp"
 #include "nx2link/crypto.hpp"
+#include "nx2link/sw1_container.hpp"
+#include "lfs/lfs_run.h"
 #include <atomic>
 #include <memory>
 #include <mutex>
@@ -44,6 +46,7 @@ struct Job {
     Thread thread{};std::mutex lock;std::atomic<bool> done{},cancel{};
     nlauncher::Request request;std::string message,result;bool success{},automatic{},english{},beta{};std::atomic<float> fraction{-1};
     nx2link::UpdateManifest manifest;std::filesystem::path executable;bool newer{};
+    nx2link::Sw1ExtractInfo sw1_info{};std::string sw1_home,sw1_data,sw1_saves,sw1_name;
     void status(std::string s){std::lock_guard<std::mutex> guard(lock);message=std::move(s);}
     const char* tr(const char* pt,const char* en)const{return english?en:pt;}
 };
@@ -67,6 +70,31 @@ void work(void* arg){
             const auto channel=job.beta?nx2link::UpdateChannel::Beta:nx2link::UpdateChannel::Stable;
             nx2link::install_update(job.manifest,NX2LINK_VERSION,job.executable,fetch,[&](const std::string& step,double fraction){if(job.cancel.load())throw std::runtime_error(job.tr("Atualização cancelada; aplicativo atual preservado","Update canceled; current application preserved"));job.status(step);job.fraction.store(float(fraction));},channel);job.result=job.tr("Atualização verificada e instalada. Reabra o aplicativo.","Update verified and installed. Reopen the application.");
         }else if(job.request.action==nlauncher::Action::Probe){job.status(job.tr("Testando o carregador da sessão ativa…","Testing the active session loader…"));job.result=nx2link::run_loader_probe();}
+        else if(job.request.action==nlauncher::Action::LaunchSw1){
+            job.status(job.tr("Verificando LayeredFS do kaiHEN…","Checking kaiHEN LayeredFS…"));
+            LfsSupport lfs{};lfs_support(&lfs);
+            if(!lfs.usable)throw std::runtime_error(lfs.why[0]?lfs.why:job.tr("kaiHEN LayeredFS indisponível (atualize para 20261128.1+)","kaiHEN LayeredFS unavailable (update to 20261128.1+)"));
+            nx2link::KeySet keys;std::string kpath,kerr;
+            if(!nx2link::load_default_prod_keys("sdmc:",keys,kpath,kerr))throw std::runtime_error(kerr);
+            nx2link::Input input{std::filesystem::u8path(Flow::OnCard(job.request.path))};
+            std::string tid=job.request.id;
+            if(tid.empty()){
+                nx2link::Sw1Metadata meta;std::string merr;
+                if(!nx2link::read_sw1_metadata(input,keys,meta,merr)||meta.base_title_id==0)throw std::runtime_error(merr.empty()?"Title ID indisponível":merr);
+                char hex[20];std::snprintf(hex,sizeof hex,"%016llx",static_cast<unsigned long long>(meta.base_title_id));tid=hex;
+            }
+            job.sw1_data="sdmc:/switch/n-launcher/"+tid;
+            job.sw1_home=job.sw1_data+"/game";
+            job.sw1_saves=job.sw1_data+"/lfs-save";
+            job.sw1_name=job.request.title.empty()?tid:job.request.title;
+            std::string eerr;
+            if(!nx2link::extract_sw1_for_layered(input,keys,std::filesystem::u8path(job.sw1_home),job.sw1_info,
+                [&](const std::string& step,double frac){
+                    if(job.cancel.load())throw std::runtime_error(job.tr("Extração cancelada. O arquivo original foi preservado.","Extraction canceled. The original file was preserved."));
+                    job.status(step);job.fraction.store(float(frac));
+                },eerr))throw std::runtime_error(eerr);
+            job.result=job.tr("Jogo pronto para iniciar via LayeredFS.","Game ready to launch via LayeredFS.");
+        }
         else{
             nx2link::Input input{std::filesystem::u8path(Flow::OnCard(job.request.path))};
             if(job.request.action==nlauncher::Action::Prepare||job.request.action==nlauncher::Action::Launch){
@@ -120,7 +148,12 @@ int main(int argc,char** argv){
     Flow::SetCardRoot("sdmc:");auto canvas=std::make_unique<SwitchFrontend::Ui::Canvas>();Menu menu;std::unique_ptr<Job> job;
     std::string menu_path=argc>0&&argv&&argv[0]?argv[0]:Flow::OnCard(Flow::kMenuNro);
     bool startup_error=false;
-    try{auto migration=nx2link::migrate_layout("sdmc:/",menu_path);menu_path=migration.executable;nx2link::confirm_update(std::filesystem::u8path(menu_path),NX2LINK_VERSION);menu.start();}
+    try{
+        auto migration=nx2link::migrate_layout("sdmc:/",menu_path);menu_path=migration.executable;
+        nx2link::confirm_update(std::filesystem::u8path(menu_path),NX2LINK_VERSION);
+        if(lfs_in_place()){char rmsg[512]{};lfs_put_back(rmsg,sizeof rmsg);}
+        menu.start();
+    }
     catch(const std::exception& e){startup_error=true;menu.report("Dados preservados",std::string(e.what())+". Feche o aplicativo para organizar as pastas.");}
     nx2link::UpdateManifest pending_update;
     bool leave=false;
@@ -144,6 +177,25 @@ int main(int argc,char** argv){
                     launch_trace("handoff.result",std::to_string(next_rc));
                     if(R_SUCCEEDED(next_rc))leave=true;
                     else{job->success=false;job->result=menu.tr("O hbmenu não aceitou iniciar o carregador. Consulte os registros.","hbmenu refused to start the loader. Check the logs.");}
+                }
+                if(job->success&&job->request.action==Action::LaunchSw1){
+                    LfsGame lg{};
+                    lg.home=job->sw1_home.c_str();
+                    lg.data=job->sw1_data.c_str();
+                    lg.saves=job->sw1_saves.c_str();
+                    lg.mods=nullptr;
+                    lg.name=job->sw1_name.c_str();
+                    lg.title=job->sw1_info.title_id;
+                    lg.kind=job->sw1_info.kind;
+                    lg.aspace=job->sw1_info.aspace;
+                    lg.save=job->sw1_info.save_size;
+                    lg.journal=job->sw1_info.journal_size;
+                    lg.mode=0;lg.chosen=0;lg.self=0;lg.warned=1;lg.bits_ok=1;
+                    char lmsg[512]{};
+                    const int lrc=lfs_launch(&lg,lmsg,sizeof lmsg);
+                    if(lrc==0){framebufferClose(&fb);svcExitProcess();}
+                    job->success=false;
+                    job->result=lmsg[0]?std::string(lmsg):std::string(menu.tr("Não foi possível iniciar via LayeredFS.","Could not launch via LayeredFS."));
                 }
                 if(job->success&&job->request.action==Action::CheckUpdate&&job->cancel.load()){job->success=false;job->result=menu.tr("Verificação cancelada.","Check canceled.");}
                 if(job->success&&job->request.action==Action::CheckUpdate&&job->newer){pending_update=job->manifest;menu.offer_update(job->beta?(pending_update.version+" (Beta)"):pending_update.version,pending_update.size);}

@@ -89,8 +89,8 @@ std::vector<uint8_t> make_synthetic_control_nca(const uint8_t header_key[32], co
     fsh[2] = 0; // RomFS
     fsh[4] = 3; // CTR
     std::memcpy(fsh + 0x08, "IVFC", 4);
-    wr64(fsh + 0x98, 0); // level 6 offset = 0
-    wr64(fsh + 0xA0, romfs.size());
+    wr64(fsh + 0x90, 0); // level 5 data offset = 0
+    wr64(fsh + 0x98, romfs.size());
     uint8_t upper_ctr[8] = {0x11,0x22,0x33,0x44,0x00,0x00,0x00,0x01};
     std::memcpy(fsh + 0x140, upper_ctr, 8);
 

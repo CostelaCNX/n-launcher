@@ -2,9 +2,13 @@
 #include "nx2link/sw1_container.hpp"
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <sstream>
+#ifdef __SWITCH2__
+#include <switch.h>
+#endif
 
 namespace nx2link {
 namespace {
@@ -189,12 +193,18 @@ void read_ctr_range(const Input& in, uint64_t nca_base, uint64_t rel_off, const 
     for (int i = 0; i < 8; ++i) iv[i] = upper_ctr[7 - i];
     const uint64_t blk = aligned >> 4;
     for (int i = 0; i < 8; ++i) iv[8 + i] = uint8_t(blk >> (56 - i * 8));
+#ifdef __SWITCH2__
+    Aes128CtrContext ctx;
+    aes128CtrContextCreate(&ctx, key, iv);
+    aes128CtrCrypt(&ctx, tmp.data(), tmp.data(), total);
+#else
     aes128_ctr_crypt(key, iv, tmp.data(), total);
+#endif
     std::memcpy(dst, tmp.data() + skip, size);
 }
 
 void parse_nacp(const std::vector<uint8_t>& nacp, Sw1Metadata& out) {
-    if (nacp.size() < 0x3070) return;
+    if (nacp.size() < 0x3090) return;
     // Prefer English/AmericanEnglish (0), then British (1), then any non-empty language slot (0..15).
     for (unsigned lang = 0; lang < 16; ++lang) {
         const uint8_t* slot = nacp.data() + lang * 0x300;
@@ -211,6 +221,8 @@ void parse_nacp(const std::vector<uint8_t>& nacp, Sw1Metadata& out) {
     size_t vlen = 0;
     while (vlen < 0x10 && nacp[0x3060 + vlen] != 0) ++vlen;
     out.display_version.assign(reinterpret_cast<const char*>(nacp.data() + 0x3060), vlen);
+    out.save_size = rd64(nacp.data() + 0x3080);
+    out.journal_size = rd64(nacp.data() + 0x3088);
 }
 
 bool extract_control_romfs(const Input& in, uint64_t nca_base, const uint8_t hdr[0xC00],
@@ -224,9 +236,10 @@ bool extract_control_romfs(const Input& in, uint64_t nca_base, const uint8_t hdr
     if (fsh[2] != 0) return false; // 0 = RomFS
     // IVFC header starts at fsh + 0x08; magic "IVFC"
     if (std::memcmp(fsh + 0x08, "IVFC", 4) != 0) return false;
-    // Level 6 (data level, index 5) starts at fsh + 0x08 + 0x18 + 5 * 0x18 = fsh + 0x98
-    const uint64_t romfs_rel = rd64(fsh + 0x98);
-    const uint64_t romfs_size = rd64(fsh + 0xA0);
+    // IVFC header starts at fsh + 0x08 (0x10-byte header: magic, 0x20000, master_hash_size, num_levels).
+    // Level 5 (data level, index 5) starts at fsh + 0x08 + 0x10 + 5 * 0x18 = fsh + 0x90.
+    const uint64_t romfs_rel = rd64(fsh + 0x90);
+    const uint64_t romfs_size = rd64(fsh + 0x98);
     if (romfs_size < 0x50) return false;
     const uint8_t* upper_ctr = fsh + 0x140;
     const uint64_t romfs_off = sec_off + romfs_rel;
@@ -547,6 +560,363 @@ bool read_sw1_metadata(const Input& input, const KeySet& keys, Sw1Metadata& out,
         return false;
     }
     return true;
+}
+
+namespace {
+
+bool load_info_txt(const std::filesystem::path& path, Sw1ExtractInfo& info) {
+    std::ifstream in(path);
+    if (!in) return false;
+    info = {};
+    std::string line;
+    bool has_tid = false;
+    while (std::getline(in, line)) {
+        line = trim(line);
+        const size_t eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        const std::string k = line.substr(0, eq), v = line.substr(eq + 1);
+        if (k == "title_id") { info.title_id = std::strtoull(v.c_str(), nullptr, 16); has_tid = true; }
+        else if (k == "kind") info.kind = std::atoi(v.c_str());
+        else if (k == "aspace") info.aspace = std::atoi(v.c_str());
+        else if (k == "save") info.save_size = std::strtoull(v.c_str(), nullptr, 10);
+        else if (k == "journal") info.journal_size = std::strtoull(v.c_str(), nullptr, 10);
+        else if (k == "romfs_dir") info.romfs_is_dir = (v == "1");
+    }
+    return has_tid && info.title_id != 0;
+}
+
+bool write_info_txt(const std::filesystem::path& path, const Sw1ExtractInfo& info) {
+    std::ofstream out(path, std::ios::binary);
+    if (!out) return false;
+    char tid_hex[20];
+    std::snprintf(tid_hex, sizeof(tid_hex), "%016llx", static_cast<unsigned long long>(info.title_id));
+    out << "title_id=" << tid_hex << "\n"
+        << "kind=" << info.kind << "\n"
+        << "aspace=" << info.aspace << "\n"
+        << "save=" << info.save_size << "\n"
+        << "journal=" << info.journal_size << "\n"
+        << "romfs_dir=" << (info.romfs_is_dir ? "1" : "0") << "\n";
+    return bool(out);
+}
+
+bool derive_nca_body_key(const uint8_t hdr[0xC00], const KeySet& keys,
+                         const std::map<std::array<uint8_t, 16>, std::array<uint8_t, 16>>& tickets,
+                         uint8_t body_key[16]) {
+    uint8_t key_gen = hdr[0x206];
+    if (hdr[0x220] > key_gen) key_gen = hdr[0x220];
+    if (key_gen > 0) --key_gen;
+    std::array<uint8_t, 16> rid{};
+    std::memcpy(rid.data(), hdr + 0x230, 16);
+    bool has_rights = false;
+    for (uint8_t b : rid) has_rights |= (b != 0);
+    if (has_rights) {
+        auto tk_it = tickets.find(rid);
+        auto kek_it = keys.titlekek.find(key_gen);
+        if (tk_it == tickets.end() || kek_it == keys.titlekek.end()) return false;
+        aes128_ecb_decrypt_block(kek_it->second.data(), tk_it->second.data(), body_key);
+        return true;
+    }
+    auto kak_it = keys.kak_app.find(key_gen);
+    if (kak_it == keys.kak_app.end()) return false;
+    aes128_ecb_decrypt_block(kak_it->second.data(), hdr + 0x320, body_key);
+    return true;
+}
+
+bool stream_ctr_to_file(const Input& in, uint64_t nca_base, uint64_t rel_off, uint64_t size,
+                        const uint8_t key[16], const uint8_t upper_ctr[8], const std::filesystem::path& dst,
+                        uint64_t& done_bytes, uint64_t total_bytes, const Sw1Progress& progress,
+                        const std::string& label, std::string& error) {
+    std::error_code ec;
+    std::filesystem::create_directories(dst.parent_path(), ec);
+    std::ofstream out(dst, std::ios::binary);
+    if (!out) { error = "Falha ao criar arquivo: " + dst.filename().u8string(); return false; }
+    constexpr size_t kChunk = 1u << 20;
+    std::vector<uint8_t> buf(kChunk);
+    uint64_t pos = 0;
+    while (pos < size) {
+        const size_t take = static_cast<size_t>(std::min<uint64_t>(kChunk, size - pos));
+        read_ctr_range(in, nca_base, rel_off + pos, key, upper_ctr, buf.data(), take);
+        out.write(reinterpret_cast<const char*>(buf.data()), static_cast<std::streamsize>(take));
+        if (!out) { error = "Falha ao gravar no SD (espaço insuficiente?)"; return false; }
+        pos += take;
+        done_bytes += take;
+        if (progress && total_bytes > 0) {
+            progress(label, double(done_bytes) / double(total_bytes));
+        }
+    }
+    return true;
+}
+
+bool extract_loose_romfs_dir(const Input& in, uint64_t nca_base, uint64_t romfs_off, uint64_t data_off,
+                             const std::vector<uint8_t>& dirs, const std::vector<uint8_t>& files,
+                             uint32_t dir_off, const std::filesystem::path& cur_dir,
+                             const uint8_t key[16], const uint8_t upper_ctr[8],
+                             uint64_t& done_bytes, uint64_t total_bytes, const Sw1Progress& progress,
+                             std::string& error) {
+    if (dir_off == 0xFFFFFFFFu || dir_off + 0x18 > dirs.size()) return true;
+    std::error_code ec;
+    std::filesystem::create_directories(cur_dir, ec);
+    // Files in this directory
+    uint32_t foff = rd32(dirs.data() + dir_off + 0x0C);
+    while (foff != 0xFFFFFFFFu && foff + 0x20 <= files.size()) {
+        const uint8_t* fe = files.data() + foff;
+        const uint32_t next_f = rd32(fe + 0x04);
+        const uint64_t rel = rd64(fe + 0x08);
+        const uint64_t sz = rd64(fe + 0x10);
+        const uint32_t nlen = rd32(fe + 0x1C);
+        if (foff + 0x20 + nlen <= files.size() && nlen > 0) {
+            const std::string name(reinterpret_cast<const char*>(fe + 0x20), nlen);
+            if (!stream_ctr_to_file(in, nca_base, romfs_off + data_off + rel, sz, key, upper_ctr,
+                                    cur_dir / std::filesystem::u8path(name), done_bytes, total_bytes,
+                                    progress, "Extraindo RomFS (FAT32)…", error)) {
+                return false;
+            }
+        }
+        foff = next_f;
+    }
+    // Subdirectories
+    uint32_t child = rd32(dirs.data() + dir_off + 0x08);
+    while (child != 0xFFFFFFFFu && child + 0x18 <= dirs.size()) {
+        const uint8_t* de = dirs.data() + child;
+        const uint32_t sibling = rd32(de + 0x04);
+        const uint32_t nlen = rd32(de + 0x14);
+        if (child + 0x18 + nlen <= dirs.size() && nlen > 0) {
+            const std::string name(reinterpret_cast<const char*>(de + 0x18), nlen);
+            if (!extract_loose_romfs_dir(in, nca_base, romfs_off, data_off, dirs, files, child,
+                                         cur_dir / std::filesystem::u8path(name), key, upper_ctr,
+                                         done_bytes, total_bytes, progress, error)) {
+                return false;
+            }
+        }
+        child = sibling;
+    }
+    return true;
+}
+
+} // namespace
+
+bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::filesystem::path& out_dir,
+                             Sw1ExtractInfo& info, const Sw1Progress& progress, std::string& error) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (fs::is_regular_file(out_dir / "info.txt", ec) && fs::is_directory(out_dir / "exefs", ec) &&
+        load_info_txt(out_dir / "info.txt", info)) {
+        if (progress) progress("Jogo já extraído; pronto para iniciar", 1.0);
+        return true;
+    }
+    if (!keys.has_header_key) {
+        error = "Coloque prod.keys em /switch/prod.keys";
+        return false;
+    }
+
+    // Parse outer container (PFS0 or XCI)
+    std::vector<Entry> entries;
+    auto probe = input.read(0, 0x200);
+    if (std::memcmp(probe.data(), "PFS0", 4) == 0) {
+        if (!read_pfs0(input, 0, input.size(), entries)) { error = "Tabela PFS0 inválida"; return false; }
+    } else if (std::memcmp(probe.data() + 0x100, "HEAD", 4) == 0) {
+        const uint64_t hfs_off = rd64(probe.data() + 0x130);
+        const uint64_t hfs_sz = rd64(probe.data() + 0x138);
+        std::vector<Entry> parts;
+        if (hfs_off >= input.size() || hfs_sz == 0 || hfs_sz > input.size() - hfs_off ||
+            !read_hfs0(input, hfs_off, input.size() - hfs_off, parts)) {
+            error = "Cabeçalho XCI inválido"; return false;
+        }
+        bool ok = false;
+        for (const auto& p : parts) {
+            if (lower_ascii(p.name) == "secure") { ok = read_hfs0(input, p.offset, p.size, entries); break; }
+        }
+        if (!ok) { error = "Partição secure não encontrada no XCI"; return false; }
+    } else {
+        error = "Formato não suportado (esperado NSP ou XCI)";
+        return false;
+    }
+
+    // Tickets
+    std::map<std::array<uint8_t, 16>, std::array<uint8_t, 16>> tickets;
+    for (const auto& e : entries) {
+        const std::string low = lower_ascii(e.name);
+        if (low.size() > 4 && low.substr(low.size() - 4) == ".tik" && e.size >= 0x2C0 && e.size <= 0x4000) {
+            auto tik = input.read(e.offset, 0x2C0);
+            std::array<uint8_t, 16> rid{}, tkey{};
+            std::memcpy(tkey.data(), tik.data() + 0x180, 16);
+            std::memcpy(rid.data(), tik.data() + 0x2A0, 16);
+            tickets[rid] = tkey;
+        }
+    }
+
+    // Locate largest Program NCA + Control NCA metadata (for save/journal sizes)
+    Sw1Metadata ctrl_meta;
+    Entry prog_entry{};
+    uint8_t prog_hdr[0xC00]{};
+    bool has_prog = false;
+    for (const auto& e : entries) {
+        const std::string low = lower_ascii(e.name);
+        if (low.size() <= 4 || low.substr(low.size() - 4) != ".nca" || e.size < 0xC00) continue;
+        auto hdr = input.read(e.offset, 0xC00);
+        aes128_xts_decrypt(keys.header_key.data(), 0, hdr.data(), hdr.size());
+        if (std::memcmp(hdr.data() + 0x200, "NCA3", 4) != 0 && std::memcmp(hdr.data() + 0x200, "NCA2", 4) != 0) continue;
+        const uint8_t ctype = hdr[0x205];
+        if (ctype == 0 && (!has_prog || e.size > prog_entry.size)) {
+            prog_entry = e;
+            std::memcpy(prog_hdr, hdr.data(), 0xC00);
+            has_prog = true;
+        } else if (ctype == 2 && ctrl_meta.save_size == 0) {
+            uint8_t ckey[16]{};
+            if (derive_nca_body_key(hdr.data(), keys, tickets, ckey)) {
+                extract_control_romfs(input, e.offset, hdr.data(), ckey, ctrl_meta);
+            }
+        }
+    }
+    if (!has_prog) {
+        error = "NCA de programa não encontrado (verifique se é o jogo base e se prod.keys está completo)";
+        return false;
+    }
+
+    uint8_t body_key[16]{};
+    if (!derive_nca_body_key(prog_hdr, keys, tickets, body_key)) {
+        error = "Chave do NCA ausente em prod.keys (titlekek/key_area_key_application)";
+        return false;
+    }
+
+    // Inspect sections (ExeFS = fs_type 1, RomFS = fs_type 0)
+    int exefs_sec = -1, romfs_sec = -1;
+    uint64_t exefs_off = 0, exefs_size = 0, romfs_off = 0, romfs_size = 0;
+    for (int i = 0; i < 4; ++i) {
+        const uint32_t mstart = rd32(prog_hdr + 0x240 + i * 0x10);
+        const uint32_t mend = rd32(prog_hdr + 0x244 + i * 0x10);
+        if (mend <= mstart) continue;
+        const uint8_t* fsh = prog_hdr + 0x400 + i * 0x200;
+        const uint64_t sec_base = uint64_t(mstart) * 0x200;
+        if (fsh[2] == 1 && exefs_sec < 0) {
+            exefs_sec = i;
+            exefs_off = sec_base + rd64(fsh + 0x40);
+            exefs_size = rd64(fsh + 0x48);
+        } else if (fsh[2] == 0 && romfs_sec < 0 && std::memcmp(fsh + 0x08, "IVFC", 4) == 0) {
+            romfs_sec = i;
+            romfs_off = sec_base + rd64(fsh + 0x90);
+            romfs_size = rd64(fsh + 0x98);
+        }
+    }
+    if (exefs_sec < 0 || exefs_size < 0x10) {
+        error = "Seção ExeFS não encontrada no NCA do jogo";
+        return false;
+    }
+
+    const fs::path stage = fs::u8path(out_dir.u8string() + ".unpacking");
+    fs::remove_all(stage, ec);
+    fs::create_directories(stage / "exefs", ec);
+
+    try {
+        info = {};
+        info.title_id = rd64(prog_hdr + 0x210) & ~0xFFFull;
+        info.kind = ((info.title_id >> 56) == 0x04) ? 2 : 1;
+        info.aspace = -1;
+        info.save_size = ctrl_meta.save_size;
+        info.journal_size = ctrl_meta.journal_size;
+
+        const uint64_t total_bytes = exefs_size + romfs_size;
+        uint64_t done_bytes = 0;
+
+        // 1) Extract ExeFS (PFS0)
+        if (progress) progress("Extraindo ExeFS…", 0.0);
+        const uint8_t* exefs_ctr = prog_hdr + 0x400 + exefs_sec * 0x200 + 0x140;
+        uint8_t phead[0x10]{};
+        read_ctr_range(input, prog_entry.offset, exefs_off, body_key, exefs_ctr, phead, sizeof(phead));
+        if (std::memcmp(phead, "PFS0", 4) != 0) { error = "ExeFS PFS0 inválido"; fs::remove_all(stage, ec); return false; }
+        const uint32_t fcount = rd32(phead + 4), str_sz = rd32(phead + 8);
+        if (fcount == 0 || fcount > 256 || str_sz > 0x10000) { error = "Tabela ExeFS inválida"; fs::remove_all(stage, ec); return false; }
+        const size_t tsz = size_t(fcount) * 0x18 + str_sz;
+        std::vector<uint8_t> tbl(tsz);
+        read_ctr_range(input, prog_entry.offset, exefs_off + 0x10, body_key, exefs_ctr, tbl.data(), tsz);
+        const uint8_t* strs = tbl.data() + size_t(fcount) * 0x18;
+        const uint64_t pdata = exefs_off + 0x10 + tsz;
+
+        std::vector<std::string> present_mods;
+        for (uint32_t i = 0; i < fcount; ++i) {
+            const uint8_t* fe = tbl.data() + i * 0x18;
+            const uint64_t off = rd64(fe), sz = rd64(fe + 8);
+            const uint32_t noff = rd32(fe + 16);
+            if (noff >= str_sz) continue;
+            size_t nlen = 0;
+            while (noff + nlen < str_sz && strs[noff + nlen] != 0) ++nlen;
+            const std::string name(reinterpret_cast<const char*>(strs + noff), nlen);
+            present_mods.push_back(name);
+            const fs::path dst = stage / "exefs" / fs::u8path(name);
+            if (!stream_ctr_to_file(input, prog_entry.offset, pdata + off, sz, body_key, exefs_ctr, dst,
+                                    done_bytes, total_bytes, progress, "Extraindo ExeFS (" + name + ")…", error)) {
+                fs::remove_all(stage, ec);
+                return false;
+            }
+            if (name == "main.npdm" && sz >= 0x10) {
+                uint8_t npdm[0x10]{};
+                read_ctr_range(input, prog_entry.offset, pdata + off, body_key, exefs_ctr, npdm, sizeof(npdm));
+                if (std::memcmp(npdm, "META", 4) == 0 && info.kind == 1) {
+                    const uint8_t flags = npdm[0x0C];
+                    if ((flags & 1) == 0) {
+                        info.kind = 4; // 32-bit Switch 1 game
+                        info.aspace = (flags >> 1) & 7;
+                    }
+                }
+            }
+        }
+        // Write 0-byte .stub for absent standard modules so donor modules never leak
+        static const char* const kStdMods[] = {
+            "rtld","main","subsdk0","subsdk1","subsdk2","subsdk3","subsdk4","subsdk5","subsdk6","subsdk7","subsdk8","subsdk9","sdk"
+        };
+        for (const char* mod : kStdMods) {
+            if (std::find(present_mods.begin(), present_mods.end(), mod) == present_mods.end()) {
+                std::ofstream stub(stage / "exefs" / (std::string(mod) + ".stub"), std::ios::binary);
+            }
+        }
+
+        // 2) Extract RomFS (romfs.bin if < ~3.98 GiB; loose romfs/ if >= ~3.98 GiB for FAT32 compatibility)
+        if (romfs_sec >= 0 && romfs_size >= 0x50) {
+            const uint8_t* romfs_ctr = prog_hdr + 0x400 + romfs_sec * 0x200 + 0x140;
+            constexpr uint64_t kFat32SafeLimit = (4ull << 30) - (16ull << 20);
+            if (romfs_size < kFat32SafeLimit) {
+                info.romfs_is_dir = false;
+                if (!stream_ctr_to_file(input, prog_entry.offset, romfs_off, romfs_size, body_key, romfs_ctr,
+                                        stage / "romfs.bin", done_bytes, total_bytes, progress,
+                                        "Extraindo RomFS…", error)) {
+                    fs::remove_all(stage, ec);
+                    return false;
+                }
+            } else {
+                info.romfs_is_dir = true;
+                uint8_t rhead[0x50]{};
+                read_ctr_range(input, prog_entry.offset, romfs_off, body_key, romfs_ctr, rhead, sizeof(rhead));
+                if (rd64(rhead) != 0x50) { error = "Cabeçalho RomFS inválido"; fs::remove_all(stage, ec); return false; }
+                const uint64_t d_off = rd64(rhead + 0x18), d_sz = rd64(rhead + 0x20);
+                const uint64_t f_off = rd64(rhead + 0x38), f_sz = rd64(rhead + 0x40);
+                const uint64_t data_off = rd64(rhead + 0x48);
+                if (d_sz > (32u << 20) || f_sz > (64u << 20)) { error = "Tabelas RomFS muito grandes"; fs::remove_all(stage, ec); return false; }
+                std::vector<uint8_t> dirs(static_cast<size_t>(d_sz)), files(static_cast<size_t>(f_sz));
+                read_ctr_range(input, prog_entry.offset, romfs_off + d_off, body_key, romfs_ctr, dirs.data(), dirs.size());
+                read_ctr_range(input, prog_entry.offset, romfs_off + f_off, body_key, romfs_ctr, files.data(), files.size());
+                if (!extract_loose_romfs_dir(input, prog_entry.offset, romfs_off, data_off, dirs, files, 0,
+                                             stage / "romfs", body_key, romfs_ctr, done_bytes, total_bytes,
+                                             progress, error)) {
+                    fs::remove_all(stage, ec);
+                    return false;
+                }
+            }
+        }
+
+        if (!write_info_txt(stage / "info.txt", info)) {
+            error = "Não foi possível gravar info.txt";
+            fs::remove_all(stage, ec);
+            return false;
+        }
+        fs::remove_all(out_dir, ec);
+        fs::create_directories(out_dir.parent_path(), ec);
+        fs::rename(stage, out_dir);
+        if (progress) progress("Extração concluída", 1.0);
+        return true;
+    } catch (...) {
+        fs::remove_all(stage, ec);
+        throw;
+    }
 }
 
 } // namespace nx2link

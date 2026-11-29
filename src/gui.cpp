@@ -55,7 +55,8 @@ void Menu::report(std::string t,std::string d,bool b,float f){title=std::move(t)
 void Menu::finish_job(std::string t,std::string d){report(std::move(t),std::move(d));}
 Request Menu::request(Action action){
     if(action==Action::None)return {};
-    try{auto cfg=game_settings(games[selected]);return {action,games[selected].path,{nx2link::parse_memory(cfg["memory"],true),nx2link::parse_memory(cfg["room"],false)}};}
+    if(action==Action::LaunchSw1){return {action,games[selected].path,games[selected].id,games[selected].title,{}};}
+    try{auto cfg=game_settings(games[selected]);return {action,games[selected].path,games[selected].id,games[selected].title,{nx2link::parse_memory(cfg["memory"],true),nx2link::parse_memory(cfg["room"],false)}};}
     catch(const std::exception& e){report(tr("Perfil de memória inválido","Invalid memory profile"),std::string(e.what())+tr(". Abra Memória por jogo para restaurar o automático.",". Open Per-game memory to restore Automatic."));return {};}
 }
 void Menu::open_memory(){
@@ -142,17 +143,7 @@ Request Menu::update(Keys k){
     if(k.a){
         const auto& g=games[selected];
         if(!g.error.empty()){report(tr("Não foi possível abrir","Could not open"),g.error);return {};}
-        if(g.format!="nup"){
-            std::string fmt=g.format=="xci"?"XCI":"NSP";
-            std::string info=std::string(tr("Plataforma: ","Platform: "))+(g.is_switch1?"Nintendo Switch 1":"Nintendo Switch 2")
-                +"\n"+tr("Formato: ","Format: ")+fmt+(g.parts>1?" ("+std::to_string(g.parts)+tr(" partes)"," parts)"):tr(" (arquivo único)"," (single file)"))
-                +"\nTitle ID: "+(g.id.empty()?tr("desconhecido","unknown"):g.id)
-                +(g.version.empty()?"":"\n"+std::string(tr("Versão: ","Version: "))+g.version)
-                +"\n\n"+tr("Detecção e leitura de metadados OK! O lançamento via LayeredFS (kaiHEN 20261128.1+) chega na próxima etapa Beta.",
-                           "Container detection and metadata read OK! LayeredFS launch (kaiHEN 20261128.1+) arrives in the next Beta stage.");
-            report(g.title,info);
-            return {};
-        }
+        if(g.format!="nup")return request(Action::LaunchSw1);
         return request(Action::Launch);
     }
     return {};

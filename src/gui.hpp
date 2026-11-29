@@ -7,8 +7,8 @@
 
 namespace nlauncher {
 struct Keys {bool a{},b{},x{},y{},plus{},minus{},l{},r{},up{},down{},left{},right{};};
-enum class Action {None, Launch, Inspect, Prepare, Probe, Logs, CheckUpdate, InstallUpdate, Restart, Exit};
-struct Request {Action action{};std::string path;nx2link::MemoryProfile memory{};};
+enum class Action {None, Launch, LaunchSw1, Inspect, Prepare, Probe, Logs, CheckUpdate, InstallUpdate, Restart, Exit};
+struct Request {Action action{};std::string path;std::string id;std::string title;nx2link::MemoryProfile memory{};};
 class Menu {
 public:
     void start();

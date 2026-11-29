@@ -42,6 +42,11 @@ def prepare():
     patch(n,'#include "nup.h"','#include "nup.h"\n#include "nx2link/input.hpp"\n#include "nx2link/sw1_container.hpp"')
     patch(n,'    ListFolders(games_folder, &files);','    auto folders = ListFolders(games_folder, &files);\n    for (const auto& name: folders) if (nx2link::detect_container_kind(name) != nx2link::ContainerKind::Unknown) files.push_back(name);')
     patch(n,'    for (const std::string& file : files) {\n        if (!EndsWith(file, ".nup")) {\n            continue;\n        }','    nx2link::KeySet prod_keys;\n    bool keys_loaded = false, keys_ok = false;\n    std::string keys_path, keys_error;\n    for (const std::string& file : files) {\n        const auto ckind = nx2link::detect_container_kind(file);\n        if (ckind == nx2link::ContainerKind::Unknown) {\n            continue;\n        }')
+    patch(n,'        const auto it = known.find(game.path);\n        if (it != known.end() && it->second[1] == size_text && it->second[2] == time_text) {',
+'''        const auto it = known.find(game.path);
+        const bool sw1_needs_rescan = ckind != nx2link::ContainerKind::Nup && it != known.end() &&
+                                      (it->second[3].empty() || !Exists(std::string{kCache} + "/" + it->second[3] + ".jpg"));
+        if (it != known.end() && !sw1_needs_rescan && it->second[1] == size_text && it->second[2] == time_text) {''')
     patch(n,'        game.size = static_cast<std::uint64_t>(st.st_size);\n        game.mtime = static_cast<std::int64_t>(st.st_mtime);', '''        try {
             game.format = ckind == nx2link::ContainerKind::Nsp ? "nsp" : (ckind == nx2link::ContainerKind::Xci ? "xci" : "nup");
             game.is_switch1 = ckind != nx2link::ContainerKind::Nup;

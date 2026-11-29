@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -25,6 +26,8 @@ struct Sw1Metadata {
     PlatformKind platform{PlatformKind::Unknown};
     uint64_t title_id{};
     uint64_t base_title_id{};
+    uint64_t save_size{};
+    uint64_t journal_size{};
     bool is_update{};
     bool is_dlc{};
     std::string title;
@@ -32,6 +35,22 @@ struct Sw1Metadata {
     std::string display_version;
     std::vector<uint8_t> icon;
 };
+
+struct Sw1ExtractInfo {
+    uint64_t title_id{};
+    int kind{1};       // 1 = SW1 64-bit, 2 = SW2 native, 4 = SW1 32-bit
+    int aspace{-1};    // 32-bit address space flags from main.npdm
+    uint64_t save_size{};
+    uint64_t journal_size{};
+    bool romfs_is_dir{};
+};
+
+using Sw1Progress = std::function<void(const std::string&, double)>;
+
+// Extracts single or split (00, 01, ...) NSP/XCI into out_dir (exefs/ + romfs.bin or loose romfs/ for >=4GiB FAT32).
+// If out_dir/info.txt already exists, reuses the extracted game folder immediately.
+bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::filesystem::path& out_dir,
+                             Sw1ExtractInfo& info, const Sw1Progress& progress, std::string& error);
 
 ContainerKind detect_container_kind(const std::string& filename);
 PlatformKind classify_title_id(uint64_t title_id);
