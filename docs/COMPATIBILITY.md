@@ -1,0 +1,39 @@
+# Compatibility List
+
+Validation results apply to the specific titles, host/donor titles, and versions tested on real Nintendo Switch 2 hardware.
+
+## Switch 2 (NUP — Generic Loader)
+
+| Title | Format | Status | Version | Notes |
+|---|---|---|---|---|
+| **Pokopia** | Split NUP | Working | 0.0.16 | Graphics, audio, controls, saving and loading validated on console (no glitches observed). |
+| **Orbitals** | NUP | Working | 0.0.16 | Launching, gameplay, saving and loading validated on console (no glitches observed); self-contained update package. |
+| **The Adventures of Elliot: The Millennium Tales** | Split NUP | Working | 0.0.16 | Full game launching, gameplay, saving and loading validated on console (no glitches observed). |
+| **The Legend of Zelda: Ocarina of Time** | Split NUP | Working | 0.0.16 | Opening cutscene, loading screens, gameplay, audio, saving and loading validated on console (no glitches observed; ZBIC NSO, Split Fiction host, Automatic memory). |
+| **Donkey Kong Bananza** | Split NUP | Working | 0.0.17 | Validated on console after 0-byte NUP entry fix. |
+| **Fast Fusion** | NUP | Working | 0.0.17 | Validated on console. |
+| **Super Mario Bros. Wonder** | NUP | Working | 0.0.17 | Validated on console. |
+| **Red Dead Redemption (Nintendo Switch 2 Edition)** | Split NUP | Working | 0.0.22 | Validated on console (boots past language selection into gameplay after `nn::fs::GetEntryType` save remount and path-sanitization fixes). |
+| **Mario Kart World** | Split NUP | Not working yet (host-limited) | 0.0.17 | Initializes CPU, audio, shaders and NVN buffers, but requires a host title with at least **192 MB Remote Memory** and **64 MB System Resource** (aborts on 48–64 MB hosts). |
+| **Mario Tennis Fever** | Split NUP | Not working yet | 0.0.22 | Loads RomFS and its dynamic `.nro` module via `ldr:ro`, then faults during dynamic module initialization. |
+
+## Switch 1 (NSP / XCI / NSZ — Experimental LayeredFS)
+
+Requires **kaiHEN `20261128.1` or newer** (LayeredFS enabled), `/switch/prod.keys`, and a compatible Switch 1 donor title.
+
+> [!IMPORTANT]
+> **Always reopen N Launcher after closing a Switch 1 (LayeredFS) game** before launching the donor host title directly from HOME, so N Launcher restores the donor's original files and original save data.
+
+| Title | Format | Status | Version | Notes |
+|---|---|---|---|---|
+| **The Legend of Zelda: Link's Awakening** | SW1 · NSP (LayeredFS) | Working | 0.0.23 | Validated on console using **Pokémon Sword** as donor host (`SysRes 0 MB`); BKTR update `.nsp` patching also validated on `beta-latest`. |
+| **Kynseed** | SW1 · NSP (LayeredFS) | Working | 0.0.23 | Validated on console using **Pokémon Sword** as donor host (`SysRes 0 MB`). |
+| **Super Mario Party** | SW1 · NSP (LayeredFS) | Working | 0.0.23 | Validated on console using **Pokémon Sword** as donor host (`SysRes 0 MB`). |
+| **Scott Pilgrim EX** | SW1 · NSZ (LayeredFS) | Working | beta-latest | Streaming `.nsz` decompression validated on console using **Pokémon Legends: Arceus** as donor host. |
+| **Pokémon Scarlet (Switch 1)** | SW1 · NSP (LayeredFS) | Working | beta-latest | Validated on console using **Pokémon Legends: Arceus** or **Pokémon Brilliant Diamond** as donor host (`SysRes 16 MB`). |
+| **Pokémon Brilliant Diamond** | SW1 · NSP (LayeredFS) | Not working yet | 0.0.23 | Extracts cleanly (`SysRes 16 MB`), but crashes on *Pokémon Sword*, *Pokémon Legends: Arceus*, and *Pokémon: Let's Go, Pikachu!*. |
+| **Super Mario Party Jamboree** | SW1 · NSP (LayeredFS) | Not working yet | 0.0.23 | Extracts cleanly (`SysRes 16 MB`, `30 MB` save), but crashes on *Pokémon Sword*, *Pokémon Legends: Arceus*, and *Pokémon: Let's Go, Pikachu!*. |
+| **Pokémon Legends: Z-A (Switch 1)** | SW1 · NSP (LayeredFS) | Not working yet | 0.0.23 | Extracts cleanly (`SysRes 16 MB`), but crashes on *Pokémon Sword* and *Pokémon Legends: Arceus*. |
+| **1-2-Switch** | SW1 · NSP (LayeredFS) | Not working yet (donor-limited) | 0.0.23 | Extracts cleanly, but `main.npdm` requires a legacy 64-bit **`aspace=1` (36-bit / 2017)** Switch 1 donor; crashes on *Pokémon Sword* and *Let's Go, Pikachu!*. |
+| **Pokémon: Let's Go, Pikachu!** | SW1 · NSP (LayeredFS) | Not working yet (donor-limited) | 0.0.23 | Extracts cleanly, but `main.npdm` requires **`bt` / `btm:u`** (Bluetooth / Poké Ball Plus) permissions; crashes on *Pokémon Sword* and *FireRed*. |
+| **New Super Mario Bros. U Deluxe** | SW1 · NSZ (LayeredFS) | Not working yet (donor-limited) | beta-latest | 32-bit Switch 1 game (`kind=4`): requires a **32-bit** Switch 1 donor (e.g., *Mario Kart 8 Deluxe*). |

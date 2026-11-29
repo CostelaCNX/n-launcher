@@ -15,28 +15,10 @@ Nintendo Switch 2 homebrew for preparing and launching **Switch 2 NUP** backups 
 
 ## Confirmed compatibility
 
-| Title | Format | Status | Version | Notes |
-|---|---|---|---|---|
-| **Pokopia** | Split NUP | Working | 0.0.16 | Graphics, audio, controls, saving and loading validated on console (no glitches observed). |
-| **Orbitals** | NUP | Working | 0.0.16 | Launching, gameplay, saving and loading validated on console (no glitches observed); self-contained update package. |
-| **The Adventures of Elliot: The Millennium Tales** | Split NUP | Working | 0.0.16 | Full game launching, gameplay, saving and loading validated on console (no glitches observed). |
-| **The Legend of Zelda: Ocarina of Time** | Split NUP | Working | 0.0.16 | Opening cutscene, loading screens, gameplay, audio, saving and loading validated on console (no glitches observed; ZBIC NSO, Split Fiction host, Automatic memory). |
-| **Donkey Kong Bananza** | Split NUP | Working | 0.0.17 | Validated on console after 0-byte NUP entry fix. |
-| **Fast Fusion** | NUP | Working | 0.0.17 | Validated on console. |
-| **Super Mario Bros. Wonder** | NUP | Working | 0.0.17 | Validated on console. |
-| **Red Dead Redemption (Nintendo Switch 2 Edition)** | Split NUP | Working | 0.0.22 | Validated on console (boots past language selection into gameplay after `nn::fs::GetEntryType` save remount and path-sanitization fixes). |
-| **The Legend of Zelda: Link's Awakening** | SW1 · NSP (LayeredFS) | Working | 0.0.23 | Experimental Switch 1 LayeredFS validated on console using **Pokémon Sword** as donor host (`kaiHEN 20261128.1`, `SysRes 0 MB`); BKTR update `.nsp` patching also validated on `beta-latest`. |
-| **Kynseed** | SW1 · NSP (LayeredFS) | Working | 0.0.23 | Experimental Switch 1 LayeredFS validated on console using **Pokémon Sword** as donor host (`kaiHEN 20261128.1`, `SysRes 0 MB`). |
-| **Super Mario Party** | SW1 · NSP (LayeredFS) | Working | 0.0.23 | Experimental Switch 1 LayeredFS validated on console using **Pokémon Sword** as donor host (`kaiHEN 20261128.1`, `SysRes 0 MB`). |
-| **Scott Pilgrim EX** | SW1 · NSZ (LayeredFS) | Working | beta-latest | Experimental Switch 1 `.nsz` streaming decompression validated on console using **Pokémon Legends: Arceus** as donor host (`kaiHEN 20261128.1`). |
-| **Pokémon Scarlet (Switch 1)** | SW1 · NSP (LayeredFS) | Working | beta-latest | Experimental Switch 1 LayeredFS validated on console using **Pokémon Legends: Arceus** as donor host (`kaiHEN 20261128.1`, `SysRes 16 MB`). |
-| **Pokémon Brilliant Diamond** | SW1 · NSP (LayeredFS) | Not working yet | 0.0.23 | Extracts cleanly (`SysRes 16 MB`), but crashes on both *Pokémon Sword* (`0 MB`) and *Pokémon Legends: Arceus*. |
-| **Super Mario Party Jamboree** | SW1 · NSP (LayeredFS) | Not working yet | 0.0.23 | Extracts cleanly (`SysRes 16 MB`, `30 MB` save), but crashes on both *Pokémon Sword* (`0 MB`) and *Pokémon Legends: Arceus*. |
-| **Pokémon Legends: Z-A (Switch 1)** | SW1 · NSP (LayeredFS) | Not working yet | 0.0.23 | Extracts cleanly (`SysRes 16 MB`), but crashes on both *Pokémon Sword* (`0 MB`) and *Pokémon Legends: Arceus*. |
-| **1-2-Switch** | SW1 · NSP (LayeredFS) | Not working yet (donor-limited) | 0.0.23 | Extracts cleanly, but `main.npdm` requires a legacy 64-bit **`aspace=1` (36-bit / 2017)** Switch 1 donor; crashes on *Pokémon Sword* (`aspace=3`). Not yet tested with a compatible donor. |
-| **Pokémon: Let's Go, Pikachu!** | SW1 · NSP (LayeredFS) | Not working yet (donor-limited) | 0.0.23 | Extracts cleanly, but `main.npdm` requires **`bt` / `btm:u`** (Bluetooth / Poké Ball Plus) permissions; crashes on *Pokémon Sword* / *FireRed*. Not yet tested with a donor that grants Bluetooth services. |
-| **Mario Kart World** | Split NUP | Not working yet (host-limited) | 0.0.17 | Initializes CPU, audio, shaders and NVN buffers, but requires a host title with at least **192 MB Remote Memory** and **64 MB System Resource** (aborts on 48–64 MB hosts). |
-| **Mario Tennis Fever** | Split NUP | Not working yet | 0.0.22 | Loads RomFS and its dynamic `.nro` module via `ldr:ro`, then faults during dynamic module initialization. |
+- **Switch 2 (NUP):** 8 titles confirmed working on console (including *Pokopia*, *Orbitals*, *The Adventures of Elliot*, *Zelda: Ocarina of Time*, *Donkey Kong Bananza*, *Fast Fusion*, *Super Mario Bros. Wonder*, and *Red Dead Redemption*).
+- **Switch 1 (NSP / XCI / NSZ — LayeredFS):** 5 titles confirmed working on console (*The Legend of Zelda: Link's Awakening* + update, *Kynseed*, *Super Mario Party*, *Scott Pilgrim EX*, and *Pokémon Scarlet*).
+
+See the full, detailed table of working and tested titles (including host/donor requirements) in **[docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)**.
 
 ## Switch 1 NSP / XCI support (Experimental — LayeredFS)
 
