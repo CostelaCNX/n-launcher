@@ -367,7 +367,14 @@ void Menu::draw(Canvas& c){
             text(c,274,574,tr("A  Abrir   ·   B  Voltar   ·   Y  Usar esta pasta","A  Open   ·   B  Back   ·   Y  Use this folder"),18,accent);
         }else if(screen==Screen::Options){
             const auto& g=games[selected];
-            text(c,270,175,tr("Opções do jogo","Game options"),28);text(c,270,210,fit(g.title,730,18),18,muted);
+            std::string sub=g.title;
+            if(g.format!="nup"&&sw1_extracted(g)){
+                nx2link::Sw1ExtractInfo ex;
+                if(nx2link::read_extracted_sw1_info(std::filesystem::u8path(Flow::OnCard(g.Folder()+"/game")),ex)&&!ex.version.empty()){
+                    sub+=" · "+std::string(tr("Extraído v","Extracted v"))+ex.version;
+                }
+            }
+            text(c,270,175,tr("Opções do jogo","Game options"),28);text(c,270,210,fit(sub,730,18),18,muted);
             std::string row_str[6];
             if(g.format!="nup"){
                 const std::string upd=effective_update(g);
