@@ -1046,12 +1046,28 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
             const uint64_t sect_count = rd64(sect_hdr + 8);
             if (sect_count == 0 || sect_count > 1024) { error = "Contagem de seções NCZ inválida"; fs::remove_all(stage, ec); return false; }
             uint64_t zpos = 0x4010 + sect_count * 0x40;
+            bool has_nczblock = false;
+            uint64_t ncz_block_size = 0, ncz_decomp_size = 0;
+            std::vector<uint32_t> ncz_block_sizes;
             if (zpos + 0x18 <= prog_entry.size) {
                 uint8_t bhdr[0x18]{};
                 reader.read(prog_entry.offset + zpos, bhdr, sizeof(bhdr));
                 if (std::memcmp(bhdr, "NCZBLOCK", 8) == 0) {
+                    const uint8_t bexp = bhdr[0x0B];
                     const uint32_t nblocks = rd32(bhdr + 0x0C);
+                    ncz_decomp_size = rd64(bhdr + 0x10);
+                    if (bexp < 14 || bexp > 26 || nblocks == 0 || zpos + 0x18 + uint64_t(nblocks) * 4 > prog_entry.size) {
+                        error = "Cabeçalho NCZBLOCK inválido";
+                        fs::remove_all(stage, ec);
+                        return false;
+                    }
+                    ncz_block_size = 1ull << bexp;
+                    ncz_block_sizes.resize(nblocks);
+                    std::vector<uint8_t> raw_bs(size_t(nblocks) * 4);
+                    reader.read(prog_entry.offset + zpos + 0x18, raw_bs.data(), raw_bs.size());
+                    for (uint32_t b = 0; b < nblocks; ++b) ncz_block_sizes[b] = rd32(raw_bs.data() + size_t(b) * 4);
                     zpos += 0x18 + uint64_t(nblocks) * 4;
+                    has_nczblock = true;
                 }
             }
             if (zpos >= prog_entry.size) { error = "Fluxo Zstd ausente no NCZ"; fs::remove_all(stage, ec); return false; }
@@ -1068,52 +1084,89 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
                 if (!romfs_out) { error = "Falha ao criar romfs.bin"; fs::remove_all(stage, ec); return false; }
             }
             std::vector<uint8_t> exefs_buf(static_cast<size_t>(exefs_size));
-            uint64_t exefs_got = 0, romfs_got = 0;
+            uint64_t exefs_got = 0;
             uint64_t virt = 0x4000;
             const uint64_t need_end = std::max(exefs_off + exefs_size, romfs_sec >= 0 ? romfs_off + romfs_size : uint64_t(0));
-            ZSTD_DStream* zds = ZSTD_createDStream();
-            ZSTD_initDStream(zds);
-            std::vector<uint8_t> zin_buf(1u << 20), zout_buf(2u << 20);
             bool ok_ncz = true;
-            if (progress) progress(fmt_progress("Descomprimindo NSZ", 0, total_bytes, 0), 0.0);
-            while (zpos < prog_entry.size && virt < need_end && ok_ncz) {
-                const size_t take = static_cast<size_t>(std::min<uint64_t>(zin_buf.size(), prog_entry.size - zpos));
-                reader.read(prog_entry.offset + zpos, zin_buf.data(), take);
-                zpos += take;
-                ZSTD_inBuffer zin{zin_buf.data(), take, 0};
-                while (zin.pos < zin.size && virt < need_end && ok_ncz) {
-                    ZSTD_outBuffer zout{zout_buf.data(), zout_buf.size(), 0};
-                    const size_t rc = ZSTD_decompressStream(zds, &zout, &zin);
-                    if (ZSTD_isError(rc)) { error = std::string("Erro Zstd no NSZ: ") + ZSTD_getErrorName(rc); ok_ncz = false; break; }
-                    if (zout.pos > 0) {
-                        const uint64_t seg_start = virt, seg_end = virt + zout.pos;
-                        if (seg_end > exefs_off && seg_start < exefs_off + exefs_size) {
-                            const uint64_t s0 = std::max(seg_start, exefs_off), s1 = std::min(seg_end, exefs_off + exefs_size);
-                            std::memcpy(exefs_buf.data() + (s0 - exefs_off), zout_buf.data() + (s0 - seg_start), static_cast<size_t>(s1 - s0));
-                            exefs_got += (s1 - s0);
-                            done_bytes += (s1 - s0);
-                        }
-                        if (romfs_out && seg_end > romfs_off && seg_start < romfs_off + romfs_size) {
-                            const uint64_t s0 = std::max(seg_start, romfs_off), s1 = std::min(seg_end, romfs_off + romfs_size);
-                            const size_t wn = static_cast<size_t>(s1 - s0);
-                            if (std::fwrite(zout_buf.data() + (s0 - seg_start), 1, wn, romfs_out) != wn) {
-                                error = "Falha ao gravar romfs.bin (cartão cheio?)";
-                                ok_ncz = false;
-                                break;
-                            }
-                            romfs_got += wn;
-                            done_bytes += wn;
-                        }
-                        virt = seg_end;
-                        if (progress && total_bytes > 0 && (done_bytes - last_report_bytes >= (4u << 20) || done_bytes >= total_bytes)) {
-                            last_report_bytes = done_bytes;
-                            progress(fmt_progress("Descomprimindo NSZ", done_bytes, total_bytes, 0), double(done_bytes) / double(total_bytes));
-                        }
-                    }
-                    if (rc == 0 && zin.pos < zin.size) ZSTD_initDStream(zds); // next NCZBLOCK frame
+            auto emit_ncz = [&](const uint8_t* ptr, size_t len) {
+                if (len == 0 || !ok_ncz) return;
+                const uint64_t seg_start = virt, seg_end = virt + len;
+                if (seg_end > exefs_off && seg_start < exefs_off + exefs_size) {
+                    const uint64_t s0 = std::max(seg_start, exefs_off), s1 = std::min(seg_end, exefs_off + exefs_size);
+                    std::memcpy(exefs_buf.data() + (s0 - exefs_off), ptr + (s0 - seg_start), static_cast<size_t>(s1 - s0));
+                    exefs_got += (s1 - s0);
+                    done_bytes += (s1 - s0);
                 }
+                if (romfs_out && seg_end > romfs_off && seg_start < romfs_off + romfs_size) {
+                    const uint64_t s0 = std::max(seg_start, romfs_off), s1 = std::min(seg_end, romfs_off + romfs_size);
+                    const size_t wn = static_cast<size_t>(s1 - s0);
+                    if (std::fwrite(ptr + (s0 - seg_start), 1, wn, romfs_out) != wn) {
+                        error = "Falha ao gravar romfs.bin (cartão cheio?)";
+                        ok_ncz = false;
+                        return;
+                    }
+                    done_bytes += wn;
+                }
+                virt = seg_end;
+                if (progress && total_bytes > 0 && (done_bytes - last_report_bytes >= (4u << 20) || done_bytes >= total_bytes)) {
+                    last_report_bytes = done_bytes;
+                    progress(fmt_progress("Descomprimindo NSZ", done_bytes, total_bytes, 0), double(done_bytes) / double(total_bytes));
+                }
+            };
+            if (progress) progress(fmt_progress("Descomprimindo NSZ", 0, total_bytes, 0), 0.0);
+            if (has_nczblock) {
+                std::vector<uint8_t> bin, bout(static_cast<size_t>(ncz_block_size));
+                for (size_t b = 0; b < ncz_block_sizes.size() && virt < need_end && ok_ncz; ++b) {
+                    const uint64_t rem = ncz_decomp_size > uint64_t(b) * ncz_block_size ? ncz_decomp_size - uint64_t(b) * ncz_block_size : 0;
+                    const size_t expected_out = static_cast<size_t>(std::min<uint64_t>(ncz_block_size, rem));
+                    const size_t in_sz = ncz_block_sizes[b];
+                    if (expected_out == 0 || in_sz == 0 || zpos + in_sz > prog_entry.size) {
+                        error = "Bloco NCZBLOCK truncado";
+                        ok_ncz = false;
+                        break;
+                    }
+                    const bool overlaps_exefs = (virt + expected_out > exefs_off && virt < exefs_off + exefs_size);
+                    const bool overlaps_romfs = (romfs_out && virt + expected_out > romfs_off && virt < romfs_off + romfs_size);
+                    if (!overlaps_exefs && !overlaps_romfs) {
+                        zpos += in_sz;
+                        virt += expected_out;
+                        continue;
+                    }
+                    if (bin.size() < in_sz) bin.resize(in_sz);
+                    reader.read(prog_entry.offset + zpos, bin.data(), in_sz);
+                    zpos += in_sz;
+                    const bool is_zstd = (in_sz >= 4 && rd32(bin.data()) == 0xFD2FB528u);
+                    if (in_sz == expected_out && !is_zstd) {
+                        emit_ncz(bin.data(), expected_out);
+                    } else {
+                        const size_t rc = ZSTD_decompress(bout.data(), expected_out, bin.data(), in_sz);
+                        if (ZSTD_isError(rc) || rc != expected_out) {
+                            error = "Erro Zstd no bloco NSZ #" + std::to_string(b);
+                            ok_ncz = false;
+                            break;
+                        }
+                        emit_ncz(bout.data(), expected_out);
+                    }
+                }
+            } else {
+                ZSTD_DStream* zds = ZSTD_createDStream();
+                ZSTD_initDStream(zds);
+                std::vector<uint8_t> zin_buf(1u << 20), zout_buf(2u << 20);
+                while (zpos < prog_entry.size && virt < need_end && ok_ncz) {
+                    const size_t take = static_cast<size_t>(std::min<uint64_t>(zin_buf.size(), prog_entry.size - zpos));
+                    reader.read(prog_entry.offset + zpos, zin_buf.data(), take);
+                    zpos += take;
+                    ZSTD_inBuffer zin{zin_buf.data(), take, 0};
+                    while (zin.pos < zin.size && virt < need_end && ok_ncz) {
+                        ZSTD_outBuffer zout{zout_buf.data(), zout_buf.size(), 0};
+                        const size_t rc = ZSTD_decompressStream(zds, &zout, &zin);
+                        if (ZSTD_isError(rc)) { error = "Erro Zstd no NSZ (código " + std::to_string(static_cast<unsigned>(0 - rc)) + ")"; ok_ncz = false; break; }
+                        if (zout.pos > 0) emit_ncz(zout_buf.data(), zout.pos);
+                        if (rc == 0 && zin.pos < zin.size) ZSTD_initDStream(zds);
+                    }
+                }
+                ZSTD_freeDStream(zds);
             }
-            ZSTD_freeDStream(zds);
             if (romfs_out) {
                 if (std::fclose(romfs_out) != 0) ok_ncz = false;
             }
