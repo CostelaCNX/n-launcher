@@ -668,8 +668,13 @@ struct CachedReader {
 };
 
 void read_ctr_cached(CachedReader& reader, uint64_t nca_base, uint64_t rel_off, const uint8_t key[16],
-                     const uint8_t upper_ctr[8], uint8_t* dst, size_t size, std::vector<uint8_t>& tmp) {
+                     const uint8_t upper_ctr[8], uint8_t* dst, size_t size, std::vector<uint8_t>& tmp,
+                     bool encrypted = true) {
     if (size == 0) return;
+    if (!encrypted) {
+        reader.read(nca_base + rel_off, dst, size);
+        return;
+    }
     const uint64_t aligned = rel_off & ~15ull;
     const size_t skip = static_cast<size_t>(rel_off - aligned);
     const size_t total = ((skip + size) + 15) & ~size_t(15);
@@ -716,7 +721,7 @@ bool stream_ctr_to_file(CachedReader& reader, uint64_t nca_base, uint64_t rel_of
                         std::vector<uint8_t>& buf, std::vector<uint8_t>& tmp,
                         uint64_t& done_bytes, uint64_t total_bytes, uint32_t& files_done, bool count_files,
                         uint64_t& last_report_bytes, const Sw1Progress& progress,
-                        const std::string& label, std::string& error) {
+                        const std::string& label, std::string& error, bool encrypted = true) {
 #ifdef _WIN32
     FILE* out = _wfopen(dst.c_str(), L"wb");
 #else
@@ -727,7 +732,7 @@ bool stream_ctr_to_file(CachedReader& reader, uint64_t nca_base, uint64_t rel_of
     uint64_t pos = 0;
     while (pos < size) {
         const size_t take = static_cast<size_t>(std::min<uint64_t>(chunk, size - pos));
-        read_ctr_cached(reader, nca_base, rel_off + pos, key, upper_ctr, buf.data(), take, tmp);
+        read_ctr_cached(reader, nca_base, rel_off + pos, key, upper_ctr, buf.data(), take, tmp, encrypted);
         if (std::fwrite(buf.data(), 1, take, out) != take) {
             std::fclose(out);
             error = "Falha ao gravar no SD (espaço insuficiente ou limite FAT32?)";
@@ -785,7 +790,7 @@ bool extract_loose_romfs_dir(CachedReader& reader, uint64_t nca_base, uint64_t r
                              std::vector<uint8_t>& buf, std::vector<uint8_t>& tmp,
                              uint64_t& done_bytes, uint64_t total_bytes, uint32_t& files_done,
                              uint64_t& last_report_bytes, const Sw1Progress& progress,
-                             std::string& error) {
+                             std::string& error, bool encrypted = true) {
     if (dir_off == 0xFFFFFFFFu || dir_off + 0x18 > dirs.size()) return true;
     std::error_code ec;
     std::filesystem::create_directories(cur_dir, ec);
@@ -801,7 +806,7 @@ bool extract_loose_romfs_dir(CachedReader& reader, uint64_t nca_base, uint64_t r
             const std::string name(reinterpret_cast<const char*>(fe + 0x20), nlen);
             if (!stream_ctr_to_file(reader, nca_base, romfs_off + data_off + rel, sz, key, upper_ctr,
                                     cur_dir / std::filesystem::u8path(name), buf, tmp, done_bytes, total_bytes,
-                                    files_done, true, last_report_bytes, progress, "Extraindo RomFS (FAT32)", error)) {
+                                    files_done, true, last_report_bytes, progress, "Extraindo RomFS (FAT32)", error, encrypted)) {
                 return false;
             }
         }
@@ -818,7 +823,7 @@ bool extract_loose_romfs_dir(CachedReader& reader, uint64_t nca_base, uint64_t r
             if (!extract_loose_romfs_dir(reader, nca_base, romfs_off, data_off, dirs, files, child,
                                          cur_dir / std::filesystem::u8path(name), key, upper_ctr,
                                          buf, tmp, done_bytes, total_bytes, files_done, last_report_bytes,
-                                         progress, error)) {
+                                         progress, error, encrypted)) {
                 return false;
             }
         }
@@ -916,6 +921,7 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
     // Inspect sections (ExeFS = fs_type 1, RomFS = fs_type 0)
     int exefs_sec = -1, romfs_sec = -1;
     uint64_t exefs_off = 0, exefs_size = 0, romfs_off = 0, romfs_size = 0;
+    bool exefs_enc = true, romfs_enc = true;
     for (int i = 0; i < 4; ++i) {
         const uint32_t mstart = rd32(prog_hdr + 0x240 + i * 0x10);
         const uint32_t mend = rd32(prog_hdr + 0x244 + i * 0x10);
@@ -926,10 +932,12 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
             exefs_sec = i;
             exefs_off = sec_base + rd64(fsh + 0x40);
             exefs_size = rd64(fsh + 0x48);
+            exefs_enc = (fsh[4] != 1);
         } else if (fsh[2] == 0 && romfs_sec < 0 && std::memcmp(fsh + 0x08, "IVFC", 4) == 0) {
             romfs_sec = i;
             romfs_off = sec_base + rd64(fsh + 0x90);
             romfs_size = rd64(fsh + 0x98);
+            romfs_enc = (fsh[4] != 1);
         }
     }
     if (exefs_sec < 0 || exefs_size < 0x10) {
@@ -960,13 +968,13 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
         if (progress) progress(fmt_progress("Extraindo ExeFS", 0, total_bytes, 0), 0.0);
         const uint8_t* exefs_ctr = prog_hdr + 0x400 + exefs_sec * 0x200 + 0x140;
         uint8_t phead[0x10]{};
-        read_ctr_cached(reader, prog_entry.offset, exefs_off, body_key, exefs_ctr, phead, sizeof(phead), tmp);
+        read_ctr_cached(reader, prog_entry.offset, exefs_off, body_key, exefs_ctr, phead, sizeof(phead), tmp, exefs_enc);
         if (std::memcmp(phead, "PFS0", 4) != 0) { error = "ExeFS PFS0 inválido"; fs::remove_all(stage, ec); return false; }
         const uint32_t fcount = rd32(phead + 4), str_sz = rd32(phead + 8);
         if (fcount == 0 || fcount > 256 || str_sz > 0x10000) { error = "Tabela ExeFS inválida"; fs::remove_all(stage, ec); return false; }
         const size_t tsz = size_t(fcount) * 0x18 + str_sz;
         std::vector<uint8_t> tbl(tsz);
-        read_ctr_cached(reader, prog_entry.offset, exefs_off + 0x10, body_key, exefs_ctr, tbl.data(), tsz, tmp);
+        read_ctr_cached(reader, prog_entry.offset, exefs_off + 0x10, body_key, exefs_ctr, tbl.data(), tsz, tmp, exefs_enc);
         const uint8_t* strs = tbl.data() + size_t(fcount) * 0x18;
         const uint64_t pdata = exefs_off + 0x10 + tsz;
 
@@ -983,13 +991,13 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
             const fs::path dst = stage / "exefs" / fs::u8path(name);
             if (!stream_ctr_to_file(reader, prog_entry.offset, pdata + off, sz, body_key, exefs_ctr, dst,
                                     buf, tmp, done_bytes, total_bytes, files_done, false, last_report_bytes,
-                                    progress, "Extraindo ExeFS (" + name + ")", error)) {
+                                    progress, "Extraindo ExeFS (" + name + ")", error, exefs_enc)) {
                 fs::remove_all(stage, ec);
                 return false;
             }
             if (name == "main.npdm" && sz >= 0x10) {
                 uint8_t npdm[0x10]{};
-                read_ctr_cached(reader, prog_entry.offset, pdata + off, body_key, exefs_ctr, npdm, sizeof(npdm), tmp);
+                read_ctr_cached(reader, prog_entry.offset, pdata + off, body_key, exefs_ctr, npdm, sizeof(npdm), tmp, exefs_enc);
                 if (std::memcmp(npdm, "META", 4) == 0 && info.kind == 1) {
                     const uint8_t flags = npdm[0x0C];
                     if ((flags & 1) == 0) {
@@ -1018,7 +1026,7 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
                 if (progress) progress(fmt_progress("Extraindo RomFS", done_bytes, total_bytes, 0), double(done_bytes) / double(total_bytes));
                 if (!stream_ctr_to_file(reader, prog_entry.offset, romfs_off, romfs_size, body_key, romfs_ctr,
                                         romfs_bin, buf, tmp, done_bytes, total_bytes, files_done, false,
-                                        last_report_bytes, progress, "Extraindo RomFS", error)) {
+                                        last_report_bytes, progress, "Extraindo RomFS", error, romfs_enc)) {
                     fs::remove_all(stage, ec);
                     return false;
                 }
@@ -1026,18 +1034,18 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
                 info.romfs_is_dir = true;
                 if (progress) progress(fmt_progress("Extraindo RomFS (FAT32)", done_bytes, total_bytes, 0), double(done_bytes) / double(total_bytes));
                 uint8_t rhead[0x50]{};
-                read_ctr_cached(reader, prog_entry.offset, romfs_off, body_key, romfs_ctr, rhead, sizeof(rhead), tmp);
+                read_ctr_cached(reader, prog_entry.offset, romfs_off, body_key, romfs_ctr, rhead, sizeof(rhead), tmp, romfs_enc);
                 if (rd64(rhead) != 0x50) { error = "Cabeçalho RomFS inválido"; fs::remove_all(stage, ec); return false; }
                 const uint64_t d_off = rd64(rhead + 0x18), d_sz = rd64(rhead + 0x20);
                 const uint64_t f_off = rd64(rhead + 0x38), f_sz = rd64(rhead + 0x40);
                 const uint64_t data_off = rd64(rhead + 0x48);
                 if (d_sz > (32u << 20) || f_sz > (64u << 20)) { error = "Tabelas RomFS muito grandes"; fs::remove_all(stage, ec); return false; }
                 std::vector<uint8_t> dirs(static_cast<size_t>(d_sz)), files(static_cast<size_t>(f_sz));
-                read_ctr_cached(reader, prog_entry.offset, romfs_off + d_off, body_key, romfs_ctr, dirs.data(), dirs.size(), tmp);
-                read_ctr_cached(reader, prog_entry.offset, romfs_off + f_off, body_key, romfs_ctr, files.data(), files.size(), tmp);
+                read_ctr_cached(reader, prog_entry.offset, romfs_off + d_off, body_key, romfs_ctr, dirs.data(), dirs.size(), tmp, romfs_enc);
+                read_ctr_cached(reader, prog_entry.offset, romfs_off + f_off, body_key, romfs_ctr, files.data(), files.size(), tmp, romfs_enc);
                 if (!extract_loose_romfs_dir(reader, prog_entry.offset, romfs_off, data_off, dirs, files, 0,
                                              stage / "romfs", body_key, romfs_ctr, buf, tmp, done_bytes, total_bytes,
-                                             files_done, last_report_bytes, progress, error)) {
+                                             files_done, last_report_bytes, progress, error, romfs_enc)) {
                     fs::remove_all(stage, ec);
                     return false;
                 }

@@ -262,6 +262,7 @@ static const u64 never_donors[] = {
     0x010042d022aea000ull, // Seedsow Lullaby Demo
     0x010042d022ae8000ull, // Seedsow Lullaby
     0x0100f43008c44000ull, // Pokemon Legends: Z-A (Switch 2 Edition uses distinct 0400ca40208c8000 program id)
+    0x010015f008c54000ull, // Pokemon HOME (cloud-only utility app, not a usable game donor)
 };
 static int never_donor(u64 d) {
     for (size_t k = 0; k < sizeof never_donors / sizeof *never_donors; k++)

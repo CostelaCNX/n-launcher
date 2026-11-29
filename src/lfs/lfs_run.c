@@ -219,15 +219,15 @@ int lfs_in_place(void) { return exists(FLOW_STATE) || state_left(); }
 int lfs_put_back(char *msg, size_t size) {
     msg[0] = 0;
     if (!lfs_in_place()) return 0;
-    mkdir("sdmc:/nx2-flow", 0777);
-    log_file = fopen("sdmc:/nx2-flow/layered-restore.txt", "w");
+    mkdir("sdmc:/switch/n-launcher", 0777);
+    log_file = fopen("sdmc:/switch/n-launcher/layered-restore.txt", "w");
     say("putting back what an earlier start moved\n");
     const int a = flow_put_back();
     const int b = put_back();  // (nx2-layered's own: a game it left in a title's place)
     if (log_file) fclose(log_file), log_file = NULL;
     if (a < 0 || b < 0) {
         snprintf(msg, size, "What an earlier start moved couldn't all be put back, so no game is started through LayeredFS now. "
-                 "sdmc:/nx2-flow/layered-restore.txt says what is left.");
+                 "sdmc:/switch/n-launcher/layered-restore.txt says what is left.");
         return -1;
     }
     return 0;
@@ -480,7 +480,9 @@ static int move_in(u64 folder_id, FlowState *s) {
     snprintf(s->home, sizeof s->home, "%s", G->home);
     snprintf(s->slot, sizeof s->slot, "%s", G->saves);
     s->folder = folder_of(folder_id);
-    s->romfs_dir = loose;
+    // Prefer romfs.bin over a stale leftover romfs/ directory so both are never moved together.
+    const int use_loose = !image && loose;
+    s->romfs_dir = use_loose;
     if (exists(at)) {  // (the donor's own mods, set aside while the game is in its place)
         snprintf(to, sizeof to, "%s.kept", at);
         if (exists(to) || rename(at, to)) {
@@ -499,6 +501,7 @@ static int move_in(u64 folder_id, FlowState *s) {
     }
     static const char *const parts[] = {"exefs", "exefs.nsp", "romfs.bin", "romfs"};
     for (int k = 0; k < 4; k++) {
+        if (k == 3 && !use_loose) continue;
         snprintf(from, sizeof from, "%s/%s", G->home, parts[k]);
         if (!exists(from)) continue;
         snprintf(to, sizeof to, "%s/%s", at, parts[k]);
