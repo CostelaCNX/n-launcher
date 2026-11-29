@@ -42,9 +42,9 @@ def prepare():
     patch(n,'#include "nup.h"','#include "nup.h"\n#include "nx2link/input.hpp"\n#include "nx2link/sw1_container.hpp"')
     patch(n,'    ListFolders(games_folder, &files);','    auto folders = ListFolders(games_folder, &files);\n    for (const auto& name: folders) if (nx2link::detect_container_kind(name) != nx2link::ContainerKind::Unknown) files.push_back(name);')
     patch(n,'    for (const std::string& file : files) {\n        if (!EndsWith(file, ".nup")) {\n            continue;\n        }','    nx2link::KeySet prod_keys;\n    bool keys_loaded = false, keys_ok = false;\n    std::string keys_path, keys_error;\n    for (const std::string& file : files) {\n        const auto ckind = nx2link::detect_container_kind(file);\n        if (ckind == nx2link::ContainerKind::Unknown) {\n            continue;\n        }')
-    patch(n,'        game.size = static_cast<std::uint64_t>(st.st_size);\n        game.mtime = static_cast<std::int64_t>(st.st_mtime);', '''        game.format = ckind == nx2link::ContainerKind::Nsp ? "nsp" : (ckind == nx2link::ContainerKind::Xci ? "xci" : "nup");
-        game.is_switch1 = ckind != nx2link::ContainerKind::Nup;
-        try {
+    patch(n,'        game.size = static_cast<std::uint64_t>(st.st_size);\n        game.mtime = static_cast<std::int64_t>(st.st_mtime);', '''        try {
+            game.format = ckind == nx2link::ContainerKind::Nsp ? "nsp" : (ckind == nx2link::ContainerKind::Xci ? "xci" : "nup");
+            game.is_switch1 = ckind != nx2link::ContainerKind::Nup;
             nx2link::Input input{std::filesystem::u8path(OnCard(game.path))};
             game.size=input.size();game.parts=input.parts().size();
             std::uint64_t fingerprint=1469598103934665603ull;
