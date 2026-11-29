@@ -2,6 +2,7 @@
 #include "nx2link/sw1_container.hpp"
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -1482,8 +1483,11 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
 #endif
         } else {
         // Prepare temporary plaintext RomFS section files when either base or update is NCZ
-        const fs::path base_tmp_path = stage / ".base_sec.tmp";
-        const fs::path upd_tmp_path = stage / ".upd_sec.tmp";
+        fs::create_directories(stage, ec);
+        const fs::path base_tmp_path = stage / "base_sec.tmp";
+        const fs::path upd_tmp_path = stage / "upd_sec.tmp";
+        fs::remove(base_tmp_path, ec);
+        fs::remove(upd_tmp_path, ec);
         std::unique_ptr<Input> base_tmp_in, upd_tmp_in;
         std::unique_ptr<CachedReader> base_tmp_r, upd_tmp_r;
         bool use_base_tmp = false, use_upd_tmp = false;
@@ -1493,7 +1497,7 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
 #ifdef __SWITCH2__
             if (prog_is_ncz && romfs_sec >= 0 && upd_is_bktr) {
                 FILE* bf = std::fopen(base_tmp_path.c_str(), "wb");
-                if (!bf) { error = "Falha ao criar .base_sec.tmp"; fs::remove_all(stage, ec); return false; }
+                if (!bf) { error = std::string("Falha ao criar base_sec.tmp (") + std::strerror(errno) + ")"; fs::remove_all(stage, ec); return false; }
                 uint64_t bdone = 0, blast = 0;
                 if (progress) progress(fmt_progress("Descomprimindo Base (NSZ)", 0, romfs_sec_size, 0), 0.0);
                 const bool bok = decompress_ncz_ranges(reader, prog_entry, romfs_sec_base, romfs_sec_size, nullptr, bf,
@@ -1508,7 +1512,7 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
                 FILE* uf = nullptr;
                 if (upd_romfs_sec >= 0 && upd_romfs_sec_size > 0) {
                     uf = std::fopen(upd_tmp_path.c_str(), "wb");
-                    if (!uf) { error = "Falha ao criar .upd_sec.tmp"; fs::remove_all(stage, ec); return false; }
+                    if (!uf) { error = std::string("Falha ao criar upd_sec.tmp (") + std::strerror(errno) + ")"; fs::remove_all(stage, ec); return false; }
                 }
                 uint64_t udone = 0, ulast = 0;
                 const uint64_t utot = upd_exefs_size + (uf ? upd_romfs_sec_size : 0);

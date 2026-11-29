@@ -40,9 +40,13 @@ bool sw1_extracted(const Flow::Game& g){return !g.id.empty()&&Flow::Exists(g.Fol
 std::string effective_update(const Flow::Game& g){
     if(!g.id.empty()){
         auto cfg=game_settings(g);
+        if(cfg["update_path"]=="off")return {};
         if(!cfg["update_path"].empty()&&Flow::Exists(cfg["update_path"]))return cfg["update_path"];
     }
     return g.update_path;
+}
+bool update_is_disabled(const Flow::Game& g){
+    return !g.id.empty()&&game_settings(g)["update_path"]=="off";
 }
 std::string basename_of(const std::string& p){auto n=p.find_last_of('/');return n==std::string::npos?p:p.substr(n+1);}
 }
@@ -72,6 +76,7 @@ Request Menu::request(Action action){
 }
 void Menu::load_update_entries(){
     upd_entries.clear();
+    upd_entries.push_back(std::string("[OFF] ")+tr("Desativar update (usar apenas jogo base)","Disable update (base game only)"));
     std::vector<std::string> files;
     auto subs=Flow::ListFolders(upd_picker,&files);
     for(const auto& d:subs){
@@ -169,6 +174,14 @@ Request Menu::update(Keys k){
         if(k.b){if(upd_picker=="/"||upd_picker==folder)screen=Screen::Options;else{upd_picker=parent(upd_picker);load_update_entries();}return {};}
         if(k.a&&!upd_entries.empty()){
             const std::string& item=upd_entries[upd_cursor];
+            if(item.rfind("[OFF] ",0)==0){
+                try{
+                    auto cfg=game_settings(games[selected]);cfg["update_path"]="off";
+                    if(!Flow::WriteSettings(games[selected].Folder()+"/game.cfg",cfg))throw std::runtime_error(tr("Não foi possível gravar game.cfg","Could not write game.cfg"));
+                    report(tr("Update desativado","Update disabled"),tr("Este jogo será extraído sem update (apenas jogo base). Use X aqui para voltar ao automático.","This game will extract without updates (base game only). Press X here to restore automatic."));
+                }catch(const std::exception& e){report(tr("Não foi possível salvar","Could not save"),e.what());}
+                return {};
+            }
             const bool is_dir=item.rfind("[DIR] ",0)==0;
             const std::string name=item.substr(6);
             const std::string full=(upd_picker=="/"?"":upd_picker)+"/"+name;
@@ -385,7 +398,7 @@ void Menu::draw(Canvas& c){
                     :tr("Extrair jogo sem iniciar","Extract game without launching");
                 row_str[2]=!upd.empty()
                     ?(std::string(tr("Update: ","Update: "))+basename_of(upd))
-                    :tr("Selecionar update manualmente (.nsp/.nsz)","Select update manually (.nsp/.nsz)");
+                    :(update_is_disabled(g)?tr("Update: Desativado (alterar)","Update: Disabled (change)"):tr("Selecionar update manualmente (.nsp/.nsz)","Select update manually (.nsp/.nsz)"));
                 row_str[3]=can_del_src
                     ?tr("Excluir arquivo original (.nsp/.xci/.nsz)","Delete original file (.nsp/.xci/.nsz)")
                     :tr("Excluir original (extraia primeiro)","Delete original (extract first)");
