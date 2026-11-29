@@ -3,14 +3,14 @@
 [![Build](https://github.com/davidkalil10/n-launcher/actions/workflows/build.yml/badge.svg)](https://github.com/davidkalil10/n-launcher/actions/workflows/build.yml)
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20%40davidkalil10-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/davidkalil10)
 
-Nintendo Switch 2 homebrew for preparing and launching **Switch 2 NUP** backups and **(experimental) Switch 1 `.nsp` / `.xci`** backups directly on the console, without building a separate NRO for each game on a PC. The same browser accepts **single-file NUP/NSP/XCI** and **split folders containing `00`, `01`, …**.
+Nintendo Switch 2 homebrew for preparing and launching **Switch 2 NUP** backups and **(experimental) Switch 1 `.nsp` / `.xci` / `.nsz`** backups directly on the console, without building a separate NRO for each game on a PC. The same browser accepts **single-file NUP/NSP/XCI/NSZ** and **split folders containing `00`, `01`, …**.
 
 <img src="docs/images/icon.jpg" alt="N Launcher application icon" width="128">
 
 ## Current status
 
-- **In-app updates:** automatic startup checks and in-console installation through `0.0.23` have been validated. Game data, memory profiles and saves are preserved.
-- **Experimental Switch 1 NSP/XCI support:** starting with `0.0.23`, Switch 1 `.nsp` and `.xci` games (single-file and split `00`/`01`/`02`…) can be extracted on-console using your `prod.keys` and launched via **kaiHEN 20261128.1+ LayeredFS**.
+- **In-app updates:** automatic startup checks and in-console installation through `0.0.24` have been validated. Game data, memory profiles and saves are preserved.
+- **Experimental Switch 1 NSP/XCI/NSZ support:** starting with `0.0.23` (expanded in `0.0.24` with `.nsz`, BKTR update patching, extracted library scanning, optional source deletion and NPDM donor requirements), Switch 1 `.nsp`, `.xci` and `.nsz` games (single-file and split `00`/`01`/`02`…) can be extracted on-console using your `prod.keys` and launched via **kaiHEN 20261128.1+ LayeredFS**.
 - **Experimental status:** N Launcher remains experimental. Compatibility and validation results apply to the individual titles, host titles and features tested.
 
 ## Confirmed compatibility
