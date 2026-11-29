@@ -928,7 +928,7 @@ struct BktrPatch {
         if (!is_bktr(fsh)) return false;
         const uint64_t rel_off = rd64(fsh + 0x100), rel_sz = rd64(fsh + 0x108);
         const uint64_t sub_off = rd64(fsh + 0x120), sub_sz = rd64(fsh + 0x128);
-        if (rel_sz < 0x10 || rel_sz > (32u << 20) || sub_sz < 0x10 || sub_sz > (32u << 20)) return false;
+        if (rel_sz < 0x10 || rel_sz > (32u << 20)) return false;
         auto ctr_decrypt_buf = [&](std::vector<uint8_t>& data, uint64_t sec_rel_off) {
             const uint64_t nca_pos = ctr_sec_base + sec_rel_off;
             const uint64_t aligned = nca_pos & ~15ull;
@@ -970,6 +970,10 @@ struct BktrPatch {
                 relocs.push_back({rd64(p), rd64(p + 8), rd32(p + 16)});
             }
         }
+        bool any_in_patch = false;
+        for (const auto& r : relocs) if (r.in_patch) { any_in_patch = true; break; }
+        if (!any_in_patch) return !relocs.empty();
+        if (sub_sz < 0x10 || sub_sz > (32u << 20)) return false;
         std::vector<uint8_t> c(static_cast<size_t>(sub_sz));
         read_ctr_cached(upd_reader, upd_nca_off, upd_sec_base + sub_off, upd_key, upd_ctr, c.data(), c.size(), tmp, upd_enc);
         uint32_t cb = rd32(c.data() + 4);
