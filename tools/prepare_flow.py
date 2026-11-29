@@ -110,8 +110,8 @@ def prepare():
             if (Nup::Read(OnCard(game.path), info, error)) {
                 game.is_switch1 = (info.title_id >> 56) == 0x01;''')
     patch(n,'    std::sort(games.begin(), games.end(), [](const Game& a, const Game& b) {',
-'''    // Also include already-extracted Switch 1 games under kRoot/<tid>/game/ even if the original NSP/XCI/NSZ was deleted.
-    for (const std::string& sub : ListFolders(kRoot)) {
+'''    // Also include already-extracted Switch 1 games under kHome/<tid>/game/ even if the original NSP/XCI/NSZ was deleted.
+    for (const std::string& sub : ListFolders(kHome)) {
         if (sub.size() != 16) continue;
         bool hex = true;
         for (char c : sub) hex = hex && ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'));
@@ -121,7 +121,7 @@ def prepare():
         for (const auto& existing : games) if (Lower(existing.id) == low_id) { seen = true; break; }
         if (seen) continue;
         nx2link::Sw1ExtractInfo ex;
-        const std::filesystem::path gdir = std::filesystem::u8path(OnCard(std::string{kRoot} + "/" + sub + "/game"));
+        const std::filesystem::path gdir = std::filesystem::u8path(OnCard(std::string{kHome} + "/" + sub + "/game"));
         if (!nx2link::read_extracted_sw1_info(gdir, ex)) continue;
         Game g;
         g.id = low_id;
