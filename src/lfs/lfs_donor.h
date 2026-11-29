@@ -254,8 +254,14 @@ static const char *kind_rule(int kind) {
                        : "Runs in place of an enhanced edition, or of a native title when there is none.";
 }
 // Titles never used as a donor, whatever is chosen (automatic, at random, or by hand): kept out at the user's request. Its 01
-// and 04 ids alike.
-static const u64 never_donors[] = {0x0100c3601518c000ull};
+// and 04 ids alike. Includes SmileBASIC 4 (full/demo) and Seedsow Lullaby (demo/full) so exploit entrypoints and their saves are never touched!
+static const u64 never_donors[] = {
+    0x0100c3601518c000ull, // Civilization VII
+    0x0100c9100b06a000ull, // SmileBASIC 4
+    0x0100b4b00f9f6000ull, // SmileBASIC 4 (Demo)
+    0x010042d022aea000ull, // Seedsow Lullaby Demo
+    0x010042d022ae8000ull, // Seedsow Lullaby
+};
 static int never_donor(u64 d) {
     for (size_t k = 0; k < sizeof never_donors / sizeof *never_donors; k++)
         if ((never_donors[k] & 0x00FFFFFFFFFFF000ull) == (d & 0x00FFFFFFFFFFF000ull)) return 1;
