@@ -9,7 +9,7 @@ Nintendo Switch 2 homebrew for preparing and launching NUP backups directly on t
 
 ## Current status
 
-- **In-app updates:** automatic startup checks and in-console installation through `0.0.21` have been validated. Game data, memory profiles and saves are preserved.
+- **In-app updates:** automatic startup checks and in-console installation through `0.0.22` have been validated. Game data, memory profiles and saves are preserved.
 - **Experimental status:** N Launcher remains experimental. Compatibility and validation results apply to the individual titles, host titles and features tested.
 
 ## Confirmed compatibility
@@ -23,9 +23,9 @@ Nintendo Switch 2 homebrew for preparing and launching NUP backups directly on t
 | **Donkey Kong Bananza** | Split NUP | Working | 0.0.17 | Validated on console after 0-byte NUP entry fix. |
 | **Fast Fusion** | NUP | Working | 0.0.17 | Validated on console. |
 | **Super Mario Bros. Wonder** | NUP | Working | 0.0.17 | Validated on console. |
+| **Red Dead Redemption (Nintendo Switch 2 Edition)** | Split NUP | Working | 0.0.22 | Validated on console (boots past language selection into gameplay after `nn::fs::GetEntryType` save remount and path-sanitization fixes). |
 | **Mario Kart World** | Split NUP | Not working yet (host-limited) | 0.0.17 | Initializes CPU, audio, shaders and NVN buffers, but requires a host title with at least **192 MB Remote Memory** and **64 MB System Resource** (aborts on 48–64 MB hosts). |
-| **Red Dead Redemption (Nintendo Switch 2 Edition)** | Split NUP | Not working yet | 0.0.21 | Boots past language selection and writes initial save files, then aborts inside the SDK with `0x35f202` (`nn::fs::ResultNotMounted`). |
-| **Mario Tennis Fever** | Split NUP | Not working yet | 0.0.21 | Loads RomFS and its dynamic `.nro` module via `ldr:ro`, then terminates on an undefined `_Z6Abort_v` call during startup. |
+| **Mario Tennis Fever** | Split NUP | Not working yet | 0.0.22 | Loads RomFS and its dynamic `.nro` module via `ldr:ro`, then faults during dynamic module initialization. |
 
 ## Installation and updates
 
@@ -46,7 +46,7 @@ The application interface supports **Português** and **English**, switchable an
 | **A — Play** | Verify and prepare the required data, then start the generic loader. |
 | **Y — Options** | Open per-game memory settings, prepare without launching, inspect a NUP or view logs. |
 | **X — Refresh** | Refresh the library. |
-| **L — App settings** | Enable or disable checking for updates on startup. |
+| **L — App settings** | Toggle startup update checks, switch language (Português / English), or opt into the **Test (Beta)** update channel. |
 | **R — Updates** | Check for and install public N Launcher releases. |
 | **+ — Exit** | Exit to hbmenu. |
 

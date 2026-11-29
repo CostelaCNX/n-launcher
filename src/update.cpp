@@ -35,11 +35,15 @@ FILE* open_write(const std::filesystem::path& p){
     return std::fopen(p.c_str(),"wb");
 #endif
 }
-void verify_file(const std::filesystem::path& path,const UpdateManifest& m){
-    Input input(path);if(input.parts().size()!=1||input.size()!=m.size)fail("Tamanho do arquivo gravado não confere");
+std::array<uint8_t,32> file_sha256(const std::filesystem::path& path){
+    Input input(path);if(input.parts().size()!=1)fail("Arquivo inválido para verificação");
     std::vector<uint8_t> buffer(256*1024);StreamHash hash;
     for(uint64_t at=0;at<input.size();){auto n=size_t(std::min<uint64_t>(buffer.size(),input.size()-at));input.read(at,buffer.data(),n);hash.update(buffer.data(),n);at+=n;}
-    if(hash.finish()!=m.sha)fail("SHA-256 do arquivo no SD não confere");
+    return hash.finish();
+}
+void verify_file(const std::filesystem::path& path,const UpdateManifest& m){
+    Input input(path);if(input.parts().size()!=1||input.size()!=m.size)fail("Tamanho do arquivo gravado não confere");
+    if(file_sha256(path)!=m.sha)fail("SHA-256 do arquivo no SD não confere");
 }
 std::string manifest_text(const UpdateManifest& m){
     const char* hex="0123456789abcdef";std::string sha;for(auto b:m.sha){sha+=hex[b>>4];sha+=hex[b&15];}
@@ -62,8 +66,25 @@ UpdateManifest parse_update_manifest(const std::string& text){
     for(size_t i=0;i<32;++i)m.sha[i]=uint8_t(std::stoul(sha.substr(i*2,2),nullptr,16));
     return m;
 }
-std::string update_asset_url(const UpdateManifest& m){version(m.version);return std::string("https://github.com/")+UpdateRepository+"/releases/download/v"+m.version+"/"+UpdateAsset;}
-UpdateManifest check_update(const UpdateFetch& fetch){std::string text;fetch(UpdateManifestURL,[&](const uint8_t* p,size_t n){if(n>4096-text.size())fail("Manifesto muito grande");text.append(reinterpret_cast<const char*>(p),n);},4096);return parse_update_manifest(text);}
+bool update_available(const UpdateManifest& m,const std::string& current,const std::filesystem::path& executable,UpdateChannel channel){
+    if(version_newer(m.version,current))return true;
+    if(channel!=UpdateChannel::Beta)return false;
+    if(m.version!=current)return true;
+    std::error_code ec;
+    if(!std::filesystem::is_regular_file(executable,ec))return true;
+    try{return file_sha256(executable)!=m.sha;}catch(...){return true;}
+}
+std::string update_asset_url(const UpdateManifest& m,UpdateChannel channel){
+    version(m.version);
+    const std::string tag=channel==UpdateChannel::Beta?std::string(UpdateBetaTag):"v"+m.version;
+    return std::string("https://github.com/")+UpdateRepository+"/releases/download/"+tag+"/"+UpdateAsset;
+}
+UpdateManifest check_update(const UpdateFetch& fetch,UpdateChannel channel){
+    std::string text;
+    const std::string url=channel==UpdateChannel::Beta?UpdateBetaManifestURL:UpdateManifestURL;
+    fetch(url,[&](const uint8_t* p,size_t n){if(n>4096-text.size())fail("Manifesto muito grande");text.append(reinterpret_cast<const char*>(p),n);},4096);
+    return parse_update_manifest(text);
+}
 void validate_update_nro(const std::filesystem::path& path,const UpdateManifest& m){
     Input input(path);if(input.parts().size()!=1||input.size()!=m.size)fail("Tamanho do NRO não confere");
     auto h=input.read(0,0x1000);if(std::memcmp(h.data()+16,"NRO0",4))fail("O arquivo baixado não é um NRO");
@@ -82,9 +103,10 @@ void validate_update_nro(const std::filesystem::path& path,const UpdateManifest&
     if(std::memcmp(meta.data(),title,sizeof title))fail("O pacote não é do N Launcher");
     char current[17]{};std::memcpy(current,meta.data()+0x3060,16);if(std::string(current)!=m.version)fail("A versão do pacote não corresponde ao manifesto");
 }
-void install_update(const UpdateManifest& m,const std::string& current,const std::filesystem::path& executable,const UpdateFetch& fetch,const UpdateProgress& progress){
+void install_update(const UpdateManifest& m,const std::string& current,const std::filesystem::path& executable,const UpdateFetch& fetch,const UpdateProgress& progress,UpdateChannel channel){
     if(m.size<0x1000||m.size>(128ull<<20))fail("Tamanho de atualização inválido");
-    if(!version_newer(m.version,current))fail("A atualização não é mais recente");
+    if(channel==UpdateChannel::Stable&&!version_newer(m.version,current))fail("A atualização não é mais recente");
+    if(channel==UpdateChannel::Beta&&!update_available(m,current,executable,channel))fail("Este build beta já está instalado");
     if(!std::filesystem::is_regular_file(executable)||executable.extension()!=".nro")fail("Abra um NRO salvo no SD para atualizar. O Netloader não fornece um arquivo permanente.");
     auto staging=executable;staging+=".update-part";auto backup=executable;backup+=".previous";
     auto state=executable;state+=".update-state";
@@ -97,7 +119,7 @@ void install_update(const UpdateManifest& m,const std::string& current,const std
     uint64_t done=0;StreamHash hash;FILE* file=nullptr;
     try{
         progress("Baixando N Launcher "+m.version,0);file=open_write(staging);if(!file)fail("Não foi possível criar o download no SD");
-        fetch(update_asset_url(m),[&](const uint8_t* bytes,size_t n){
+        fetch(update_asset_url(m,channel),[&](const uint8_t* bytes,size_t n){
             if(n>m.size-done)fail("Download maior que o tamanho esperado");
             if(std::fwrite(bytes,1,n,file)!=n)fail("Falha ao gravar a atualização");
             hash.update(bytes,n);done+=n;progress("Baixando "+m.version+" · "+std::to_string(done>>10)+" / "+std::to_string(m.size>>10)+" KiB",double(done)/double(m.size));

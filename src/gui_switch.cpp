@@ -42,7 +42,7 @@ void install_runtime(){
 }
 struct Job {
     Thread thread{};std::mutex lock;std::atomic<bool> done{},cancel{};
-    nlauncher::Request request;std::string message,result;bool success{},automatic{},english{};std::atomic<float> fraction{-1};
+    nlauncher::Request request;std::string message,result;bool success{},automatic{},english{},beta{};std::atomic<float> fraction{-1};
     nx2link::UpdateManifest manifest;std::filesystem::path executable;bool newer{};
     void status(std::string s){std::lock_guard<std::mutex> guard(lock);message=std::move(s);}
     const char* tr(const char* pt,const char* en)const{return english?en:pt;}
@@ -58,9 +58,14 @@ void work(void* arg){
         log=std::fopen(updating?"sdmc:/switch/n-launcher/logs/update-operation.log":"sdmc:/switch/n-launcher/logs/menu-operation.log","wb");
         auto fetch=[&](const std::string& url,const nx2link::UpdateSink& sink,uint64_t limit){nx2link::fetch_update_https(url,[&](const uint8_t* bytes,size_t n){if(job.cancel.load())throw std::runtime_error(job.tr("Atualização cancelada; aplicativo atual preservado","Update canceled; current application preserved"));sink(bytes,n);},limit);};
         if(job.request.action==nlauncher::Action::CheckUpdate){
-            job.status(job.tr("Consultando a versão pública no GitHub…","Checking public release on GitHub…"));job.manifest=nx2link::check_update(fetch);job.newer=nx2link::version_newer(job.manifest.version,NX2LINK_VERSION);job.result=std::string(job.tr("Você já usa a versão mais recente: ","You are already on the latest version: "))+NX2LINK_VERSION;
+            const auto channel=job.beta?nx2link::UpdateChannel::Beta:nx2link::UpdateChannel::Stable;
+            job.status(job.beta?job.tr("Consultando build de testes (Beta) no GitHub…","Checking test build (Beta) on GitHub…"):job.tr("Consultando a versão pública no GitHub…","Checking public release on GitHub…"));
+            job.manifest=nx2link::check_update(fetch,channel);
+            job.newer=nx2link::update_available(job.manifest,NX2LINK_VERSION,job.executable,channel);
+            job.result=std::string(job.beta?job.tr("Você já usa o build beta mais recente: ","You are already on the latest beta build: "):job.tr("Você já usa a versão mais recente: ","You are already on the latest version: "))+NX2LINK_VERSION;
         }else if(job.request.action==nlauncher::Action::InstallUpdate){
-            nx2link::install_update(job.manifest,NX2LINK_VERSION,job.executable,fetch,[&](const std::string& step,double fraction){if(job.cancel.load())throw std::runtime_error(job.tr("Atualização cancelada; aplicativo atual preservado","Update canceled; current application preserved"));job.status(step);job.fraction.store(float(fraction));});job.result=job.tr("Atualização verificada e instalada. Reabra o aplicativo.","Update verified and installed. Reopen the application.");
+            const auto channel=job.beta?nx2link::UpdateChannel::Beta:nx2link::UpdateChannel::Stable;
+            nx2link::install_update(job.manifest,NX2LINK_VERSION,job.executable,fetch,[&](const std::string& step,double fraction){if(job.cancel.load())throw std::runtime_error(job.tr("Atualização cancelada; aplicativo atual preservado","Update canceled; current application preserved"));job.status(step);job.fraction.store(float(fraction));},channel);job.result=job.tr("Atualização verificada e instalada. Reabra o aplicativo.","Update verified and installed. Reopen the application.");
         }else if(job.request.action==nlauncher::Action::Probe){job.status(job.tr("Testando o carregador da sessão ativa…","Testing the active session loader…"));job.result=nx2link::run_loader_probe();}
         else{
             nx2link::Input input{std::filesystem::u8path(Flow::OnCard(job.request.path))};
@@ -141,7 +146,7 @@ int main(int argc,char** argv){
                     else{job->success=false;job->result=menu.tr("O hbmenu não aceitou iniciar o carregador. Consulte os registros.","hbmenu refused to start the loader. Check the logs.");}
                 }
                 if(job->success&&job->request.action==Action::CheckUpdate&&job->cancel.load()){job->success=false;job->result=menu.tr("Verificação cancelada.","Check canceled.");}
-                if(job->success&&job->request.action==Action::CheckUpdate&&job->newer){pending_update=job->manifest;menu.offer_update(pending_update.version,pending_update.size);}
+                if(job->success&&job->request.action==Action::CheckUpdate&&job->newer){pending_update=job->manifest;menu.offer_update(job->beta?(pending_update.version+" (Beta)"):pending_update.version,pending_update.size);}
                 else if(job->success&&job->request.action==Action::InstallUpdate)menu.offer_restart();
                 else if(job->automatic)menu.finish_auto_check(!job->success,job->cancel.load());
                 else menu.finish_job(job->success?menu.tr("Operação concluída","Operation complete"):menu.tr("Operação interrompida","Operation interrupted"),job->result+menu.tr("\nRegistro: /switch/n-launcher/logs/","\nLog: /switch/n-launcher/logs/"));
@@ -167,7 +172,7 @@ int main(int argc,char** argv){
         }else if(req.action==Action::Launch&&!begin_launch_trace(Flow::OnCard(req.path))){
             menu.report(menu.tr("Não foi possível iniciar","Could not start"),menu.tr("Não foi possível preservar o registro de abertura no SD. Confira o espaço livre e os arquivos de logs.","Could not write the launch trace to the SD card. Check free space and log files."));
         }else if(req.action!=Action::None){
-            job=std::make_unique<Job>();job->request=req;job->automatic=automatic_request;job->english=menu.is_english();job->executable=std::filesystem::u8path(menu_path);if(req.action==Action::InstallUpdate)job->manifest=pending_update;
+            job=std::make_unique<Job>();job->request=req;job->automatic=automatic_request;job->english=menu.is_english();job->beta=menu.beta_channel();job->executable=std::filesystem::u8path(menu_path);if(req.action==Action::InstallUpdate)job->manifest=pending_update;
             auto rc=threadCreate(&job->thread,work,job.get(),nullptr,0x40000,0x2c,-2);
             if(R_SUCCEEDED(rc)){rc=threadStart(&job->thread);if(R_FAILED(rc))threadClose(&job->thread);}
             if(R_FAILED(rc)){job.reset();if(automatic_request)menu.finish_auto_check(true);else menu.report(menu.tr("Não foi possível iniciar","Could not start"),menu.tr("A operação não começou. Seus arquivos não foram alterados.","The operation did not start. Your files were not modified."));}

@@ -47,6 +47,14 @@ int main(int argc,char** argv){
     install_update(m,"0.0.5",exe,fetch(b),[](const std::string&,double){});assert(read(exe)==b&&read(previous)==old&&fs::exists(state));assert((read(root/"save/progress.bin")==std::vector<uint8_t>{1,2,3}));++cases;
     assert(!confirm_update(exe,"0.0.5")&&fs::exists(previous));assert(confirm_update(exe,"0.0.6")&&!fs::exists(previous)&&!fs::exists(state));++cases;
     rejects([&]{install_update(m,"0.0.6",exe,fetch(b),[](const std::string&,double){});});
+    // Beta channel allows same-version test builds when SHA-256 differs, and rejects identical SHA-256.
+    assert(!update_available(m,"0.0.6",exe,UpdateChannel::Beta));++cases;
+    auto bBeta=b;bBeta[0x1000+0x38+10]^=0x55;auto mBeta=manifest(bBeta);
+    assert(update_available(mBeta,"0.0.6",exe,UpdateChannel::Beta));
+    assert(update_asset_url(mBeta,UpdateChannel::Beta)=="https://github.com/davidkalil10/n-launcher/releases/download/beta-latest/n-launcher.nro");
+    install_update(mBeta,"0.0.6",exe,[bBeta](const std::string& url,const UpdateSink& sink,uint64_t limit){assert(url=="https://github.com/davidkalil10/n-launcher/releases/download/beta-latest/n-launcher.nro");assert(limit==bBeta.size());sink(bBeta.data(),bBeta.size());},[](const std::string&,double){},UpdateChannel::Beta);
+    assert(read(exe)==bBeta&&confirm_update(exe,"0.0.6")&&!fs::exists(previous)&&!fs::exists(state));++cases;
+    rejects([&]{install_update(mBeta,"0.0.6",exe,[bBeta](const std::string&,const UpdateSink& s,uint64_t){s(bBeta.data(),bBeta.size());},[](const std::string&,double){},UpdateChannel::Beta);});
     write(exe,old);auto corrupt=m;corrupt.sha[0]^=1;rejects([&]{install_update(corrupt,"0.0.5",exe,fetch(b),[](const std::string&,double){});});assert(read(exe)==old&&!fs::exists(previous)&&!fs::exists(part));
     auto wrong=b;wrong[0xa0]=1;auto bad=manifest(wrong);rejects([&]{install_update(bad,"0.0.5",exe,fetch(wrong),[](const std::string&,double){});});assert(read(exe)==old);
     rejects([&]{install_update(m,"0.0.5",exe,[](const std::string&,const UpdateSink& s,uint64_t){uint8_t p=0;s(&p,1);throw std::runtime_error("interrupted");},[](const std::string&,double){});});assert(read(exe)==old&&!fs::exists(part));

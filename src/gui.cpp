@@ -44,7 +44,7 @@ std::string Menu::fit(std::string s,int width,int size){
 }
 void Menu::save(){auto cfg=Flow::ReadSettings(Flow::kMenuCfg);cfg["games"]=folder;Flow::WriteSettings(Flow::kMenuCfg,cfg);}
 void Menu::scan(){games=Flow::ScanGames(folder);selected=std::min(selected,std::max(0,int(games.size())-1));icons.clear();}
-void Menu::start(){auto cfg=Flow::ReadSettings(Flow::kMenuCfg);automatic_updates=cfg["check_updates"]!="0";startup_check_pending=automatic_updates;english=cfg["language"]=="en";if(cfg.count("games")&&Flow::IsFolder(cfg["games"]))folder=cfg["games"];scan();}
+void Menu::start(){auto cfg=Flow::ReadSettings(Flow::kMenuCfg);automatic_updates=cfg["check_updates"]!="0";startup_check_pending=automatic_updates;english=cfg["language"]=="en";beta_updates=cfg["update_channel"]=="beta";if(cfg.count("games")&&Flow::IsFolder(cfg["games"]))folder=cfg["games"];scan();}
 void Menu::folders(){dirs=Flow::ListFolders(picker);dirs.erase(std::remove_if(dirs.begin(),dirs.end(),[](const std::string& s){auto tail=s.size()>=4?s.substr(s.size()-4):"";std::transform(tail.begin(),tail.end(),tail.begin(),[](unsigned char c){return std::tolower(c);});return tail==".nup";}),dirs.end());folder_cursor=0;}
 std::vector<std::string> Menu::message_lines(){
     std::vector<std::string> lines;std::istringstream input(detail);std::string paragraph;
@@ -77,16 +77,21 @@ Request Menu::update(Keys k){
     if(working){if(k.b)cancel=true;return {};}
     if(screen==Screen::Settings){
         if(k.b){screen=Screen::Library;return {};}
-        if(k.up||k.down)settings_cursor=1-settings_cursor;
+        if(k.up)settings_cursor=(settings_cursor+2)%3;
+        if(k.down)settings_cursor=(settings_cursor+1)%3;
         if(k.a||k.left||k.right){
             auto cfg=Flow::ReadSettings(Flow::kMenuCfg);
             if(settings_cursor==0){
                 cfg["check_updates"]=automatic_updates?"0":"1";
                 if(Flow::WriteSettings(Flow::kMenuCfg,cfg))automatic_updates=!automatic_updates;
                 else report(tr("Não foi possível salvar","Could not save"),tr("A preferência anterior foi mantida.","The previous preference was kept."));
-            }else{
+            }else if(settings_cursor==1){
                 cfg["language"]=english?"pt":"en";
                 if(Flow::WriteSettings(Flow::kMenuCfg,cfg))english=!english;
+                else report(tr("Não foi possível salvar","Could not save"),tr("A preferência anterior foi mantida.","The previous preference was kept."));
+            }else{
+                cfg["update_channel"]=beta_updates?"stable":"beta";
+                if(Flow::WriteSettings(Flow::kMenuCfg,cfg))beta_updates=!beta_updates;
                 else report(tr("Não foi possível salvar","Could not save"),tr("A preferência anterior foi mantida.","The previous preference was kept."));
             }
         }
@@ -183,21 +188,32 @@ void Menu::draw(Canvas& c){
         c.FillRect(0,0,1280,720,MakeColor(0,0,0,185));
         c.FillRoundRect(238,126,805,476,22,panel);
         if(screen==Screen::Settings){
-            text(c,270,180,tr("Ajustes do aplicativo","App settings"),28);
-            const char* s_labels[]={tr("Verificar atualizações ao abrir","Check for updates on startup"),tr("Idioma / Language","Language / Idioma")};
-            const char* s_values[]={automatic_updates?tr("Ativada","Enabled"):tr("Desativada","Disabled"),english?"English":"Português"};
-            for(int i=0;i<2;++i){
-                int y=236+i*74;
-                c.FillRoundRect(265,y,750,62,10,settings_cursor==i?MakeColor(36,72,69):bg);
-                text(c,283,y+40,s_labels[i],22,settings_cursor==i?accent:white);
-                text(c,845,y+40,s_values[i],19,accent);
+            text(c,270,176,tr("Ajustes do aplicativo","App settings"),28);
+            const char* s_labels[]={
+                tr("Verificar atualizações ao abrir","Check for updates on startup"),
+                tr("Idioma / Language","Language / Idioma"),
+                tr("Canal de atualização","Update channel")
+            };
+            const char* s_values[]={
+                automatic_updates?tr("Ativada","Enabled"):tr("Desativada","Disabled"),
+                english?"English":"Português",
+                beta_updates?tr("Testes (Beta)","Test (Beta)"):tr("Estável","Stable")
+            };
+            for(int i=0;i<3;++i){
+                int y=214+i*64;
+                c.FillRoundRect(265,y,750,54,10,settings_cursor==i?MakeColor(36,72,69):bg);
+                text(c,283,y+35,s_labels[i],21,settings_cursor==i?accent:white);
+                text(c,815,y+35,s_values[i],18,accent);
             }
             const char* s_help=settings_cursor==0
                 ?tr("Ao abrir o N Launcher, consulta se existe uma nova versão. Você confirma antes de baixar e instalar. A opção R continua disponível.",
                     "Checks for a new release when N Launcher starts. You confirm before anything is downloaded or installed. R remains available anytime.")
-                :tr("Altera o idioma da interface do N Launcher entre Português e English. A preferência é salva automaticamente.",
-                    "Switches the N Launcher interface language between Português and English. Your choice is saved automatically.");
-            int y=412;for(const auto& row:WrapLines(font,s_help,19,720)){text(c,273,y,row,19,muted);y+=30;}
+                :settings_cursor==1
+                ?tr("Altera o idioma da interface do N Launcher entre Português e English. A preferência é salva automaticamente.",
+                    "Switches the N Launcher interface language between Português and English. Your choice is saved automatically.")
+                :tr("Estável instala apenas releases públicas. Testes (Beta) permite baixar builds de teste (beta-latest) direto pelo R sem afetar usuários estáveis.",
+                    "Stable installs public releases only. Test (Beta) lets you install rolling test builds (beta-latest) via R without affecting stable users.");
+            int y=424;for(const auto& row:WrapLines(font,s_help,18,720)){text(c,273,y,row,18,muted);y+=28;}
             text(c,273,574,tr("A / Esq / Dir  Alterar   ·   B  Voltar","A / Left / Right  Change   ·   B  Back"),18,accent);
         }else if(screen==Screen::Picker){
             text(c,270,171,tr("Onde estão seus jogos?","Where are your games?"),28);text(c,270,207,fit(picker,730,16),16,accent);
