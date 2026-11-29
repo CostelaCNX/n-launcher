@@ -45,7 +45,7 @@ std::string Menu::fit(std::string s,int width,int size){
 void Menu::save(){auto cfg=Flow::ReadSettings(Flow::kMenuCfg);cfg["games"]=folder;Flow::WriteSettings(Flow::kMenuCfg,cfg);}
 void Menu::scan(){games=Flow::ScanGames(folder);selected=std::min(selected,std::max(0,int(games.size())-1));icons.clear();}
 void Menu::start(){auto cfg=Flow::ReadSettings(Flow::kMenuCfg);automatic_updates=cfg["check_updates"]!="0";startup_check_pending=automatic_updates;english=cfg["language"]=="en";beta_updates=cfg["update_channel"]=="beta";if(cfg.count("games")&&Flow::IsFolder(cfg["games"]))folder=cfg["games"];scan();}
-void Menu::folders(){dirs=Flow::ListFolders(picker);dirs.erase(std::remove_if(dirs.begin(),dirs.end(),[](const std::string& s){auto tail=s.size()>=4?s.substr(s.size()-4):"";std::transform(tail.begin(),tail.end(),tail.begin(),[](unsigned char c){return std::tolower(c);});return tail==".nup";}),dirs.end());folder_cursor=0;}
+void Menu::folders(){dirs=Flow::ListFolders(picker);dirs.erase(std::remove_if(dirs.begin(),dirs.end(),[](const std::string& s){auto tail=s.size()>=4?s.substr(s.size()-4):"";std::transform(tail.begin(),tail.end(),tail.begin(),[](unsigned char c){return std::tolower(c);});return tail==".nup"||tail==".nsp"||tail==".xci";}),dirs.end());folder_cursor=0;}
 std::vector<std::string> Menu::message_lines(){
     std::vector<std::string> lines;std::istringstream input(detail);std::string paragraph;
     while(std::getline(input,paragraph)){auto wrapped=WrapLines(font,paragraph,19,720);if(wrapped.empty())lines.emplace_back();else lines.insert(lines.end(),wrapped.begin(),wrapped.end());}
@@ -139,7 +139,22 @@ Request Menu::update(Keys k){
     if(k.down)selected=std::min(selected+3,int(games.size())-1);
     if(k.up)selected=std::max(0,selected-3);
     if(k.y){screen=Screen::Options;cursor=0;}
-    if(k.a){if(!games[selected].error.empty()){report(tr("Não foi possível abrir","Could not open"),games[selected].error);return {};}return request(Action::Launch);}
+    if(k.a){
+        const auto& g=games[selected];
+        if(!g.error.empty()){report(tr("Não foi possível abrir","Could not open"),g.error);return {};}
+        if(g.format!="nup"){
+            std::string fmt=g.format=="xci"?"XCI":"NSP";
+            std::string info=std::string(tr("Plataforma: ","Platform: "))+(g.is_switch1?"Nintendo Switch 1":"Nintendo Switch 2")
+                +"\n"+tr("Formato: ","Format: ")+fmt+(g.parts>1?" ("+std::to_string(g.parts)+tr(" partes)"," parts)"):tr(" (arquivo único)"," (single file)"))
+                +"\nTitle ID: "+(g.id.empty()?tr("desconhecido","unknown"):g.id)
+                +(g.version.empty()?"":"\n"+std::string(tr("Versão: ","Version: "))+g.version)
+                +"\n\n"+tr("Detecção e leitura de metadados OK! O lançamento via LayeredFS (kaiHEN 20261128.1+) chega na próxima etapa Beta.",
+                           "Container detection and metadata read OK! LayeredFS launch (kaiHEN 20261128.1+) arrives in the next Beta stage.");
+            report(g.title,info);
+            return {};
+        }
+        return request(Action::Launch);
+    }
     return {};
 }
 void Menu::draw(Canvas& c){
@@ -176,7 +191,11 @@ void Menu::draw(Canvas& c){
             auto lines=WrapLines(font,g.title,21,184);int ty=y+73;
             for(std::size_t j=0;j<std::min<std::size_t>(3,lines.size());++j){text(c,x+158,ty,fit(lines[j],184,21),21);ty+=25;}
             text(c,x+158,y+153,Flow::HumanSize(g.size),17,muted);
-            text(c,x+16,y+180,g.parts>1?std::string(tr("NUP DIVIDIDO · ","SPLIT NUP · "))+std::to_string(g.parts)+tr(" PARTES"," PARTS"):tr("NUP COMPLETO","SINGLE NUP"),12,accent);
+            const auto sw1_color=MakeColor(96,198,255);
+            const auto plat_color=g.is_switch1?sw1_color:accent;
+            std::string badge=g.is_switch1?(g.format=="xci"?"SW1 · XCI":"SW1 · NSP"):"SW2 · NUP";
+            if(g.parts>1)badge+=" · "+std::to_string(g.parts)+tr("P","P");
+            text(c,x+16,y+180,badge,12,plat_color);
             text(c,x+202,y+180,g.id.empty()?tr("ID indisponível","ID unavailable"):g.id,11,muted);
         }
     }

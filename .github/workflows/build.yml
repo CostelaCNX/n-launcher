@@ -47,6 +47,8 @@ jobs:
           build/app-core-test "$(mktemp -d)"
           g++ -std=c++17 -O2 -Wall -Wextra -Werror -Itests/tls_mock -Iinclude tests/test_tls_socket.cpp -o build/tls-socket-test
           build/tls-socket-test
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -Iinclude src/input.cpp src/sw1_container.cpp tests/test_sw1_container.cpp -o build/sw1-container-test
+          build/sw1-container-test "$(mktemp -d)"
           python3 -m pip install -r requirements-build.txt
           python3 tools/build_gui.py --preview --compiler g++
   switch2:

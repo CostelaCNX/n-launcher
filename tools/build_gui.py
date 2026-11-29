@@ -13,7 +13,7 @@ def main():
     prepare();bake(ROOT/'build/flow/menu/source/font_baked.h');os.chdir(ROOT)
     env=dict(os.environ);env['PATH']=str(Path(a.compiler).parent)+os.pathsep+a.support+os.pathsep+env.get('PATH','')
     def run(args):subprocess.run([str(s) for s in args],env=env,check=True)
-    common=['src/gui.cpp','build/flow/menu/source/nup.cpp','build/flow/menu/source/library.cpp','build/flow/menu/source/images.cpp','src/input.cpp','src/profile.cpp']
+    common=['src/gui.cpp','build/flow/menu/source/nup.cpp','build/flow/menu/source/library.cpp','build/flow/menu/source/images.cpp','src/input.cpp','src/profile.cpp','src/sw1_container.cpp']
     flags=['-std=gnu++20','-fno-char8_t','-O2','-Wall','-Iinclude','-Isrc','-Ibuild/flow/menu/source']
     out=ROOT/'build/gui';out.mkdir(parents=True,exist_ok=True)
     if a.preview:

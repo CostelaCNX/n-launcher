@@ -37,11 +37,14 @@ def prepare():
     s=s.replace('    return true;\n}\n\n} // namespace Nup','    return true;\n    } catch (const std::exception& e) { error=e.what(); return false; }\n}\n\n} // namespace Nup')
     (out/n).write_text(s,encoding='utf-8',newline='\n')
     n='menu/source/library.h'
-    for before,after in [('"nx2-flow"','"N Launcher"'),('"/nx2-flow"','"/switch/n-launcher"'),('"/nx2-flow/games"','"/switch/n-launcher/input"'),('"/nx2-flow/covers"','"/switch/n-launcher/covers"'),('"/nx2-flow/cache"','"/switch/n-launcher/cache"'),('"/nx2-flow/menu.cfg"','"/switch/n-launcher/menu.cfg"'),('"/switch/nx2-flow/nx2-flow.nro"','"/switch/n-launcher/n-launcher.nro"'),('"/switch/nx2-flow/nx2-game.nro"','"/switch/n-launcher/.runtime/n-launcher-game.nro"'),('std::uint64_t size{};','std::uint64_t size{};\n    std::size_t parts{};')]: patch(n,before,after)
+    for before,after in [('"nx2-flow"','"N Launcher"'),('"/nx2-flow"','"/switch/n-launcher"'),('"/nx2-flow/games"','"/switch/n-launcher/input"'),('"/nx2-flow/covers"','"/switch/n-launcher/covers"'),('"/nx2-flow/cache"','"/switch/n-launcher/cache"'),('"/nx2-flow/menu.cfg"','"/switch/n-launcher/menu.cfg"'),('"/switch/nx2-flow/nx2-flow.nro"','"/switch/n-launcher/n-launcher.nro"'),('"/switch/nx2-flow/nx2-game.nro"','"/switch/n-launcher/.runtime/n-launcher-game.nro"'),('std::uint64_t size{};','std::uint64_t size{};\n    std::size_t parts{};\n    std::string format{"nup"};\n    bool is_switch1{};')]: patch(n,before,after)
     n='menu/source/library.cpp'
-    patch(n,'#include "nup.h"','#include "nup.h"\n#include "nx2link/input.hpp"')
-    patch(n,'    ListFolders(games_folder, &files);','    auto folders = ListFolders(games_folder, &files);\n    for (const auto& name: folders) if (EndsWith(name,".nup")) files.push_back(name);')
-    patch(n,'        game.size = static_cast<std::uint64_t>(st.st_size);\n        game.mtime = static_cast<std::int64_t>(st.st_mtime);', '''        try {
+    patch(n,'#include "nup.h"','#include "nup.h"\n#include "nx2link/input.hpp"\n#include "nx2link/sw1_container.hpp"')
+    patch(n,'    ListFolders(games_folder, &files);','    auto folders = ListFolders(games_folder, &files);\n    for (const auto& name: folders) if (nx2link::detect_container_kind(name) != nx2link::ContainerKind::Unknown) files.push_back(name);')
+    patch(n,'    for (const std::string& file : files) {\n        if (!EndsWith(file, ".nup")) {\n            continue;\n        }','    nx2link::KeySet prod_keys;\n    bool keys_loaded = false, keys_ok = false;\n    std::string keys_path, keys_error;\n    for (const std::string& file : files) {\n        const auto ckind = nx2link::detect_container_kind(file);\n        if (ckind == nx2link::ContainerKind::Unknown) {\n            continue;\n        }')
+    patch(n,'        game.size = static_cast<std::uint64_t>(st.st_size);\n        game.mtime = static_cast<std::int64_t>(st.st_mtime);', '''        game.format = ckind == nx2link::ContainerKind::Nsp ? "nsp" : (ckind == nx2link::ContainerKind::Xci ? "xci" : "nup");
+        game.is_switch1 = ckind != nx2link::ContainerKind::Nup;
+        try {
             nx2link::Input input{std::filesystem::u8path(OnCard(game.path))};
             game.size=input.size();game.parts=input.parts().size();
             std::uint64_t fingerprint=1469598103934665603ull;
@@ -56,6 +59,51 @@ def prepare():
         } catch (const std::exception& e) {
             game.error=e.what(); game.title=file; games.push_back(std::move(game)); continue;
         }''')
+    patch(n,'            game.error = k[8];\n        } else {\n            changed = true;\n            Nup::Info info;\n            std::string error;\n            if (Nup::Read(OnCard(game.path), info, error)) {',
+'''            game.error = k[8];
+            if (game.title_id != 0) game.is_switch1 = (game.title_id >> 56) == 0x01;
+        } else if (ckind != nx2link::ContainerKind::Nup) {
+            changed = true;
+            if (!keys_loaded) {
+                keys_loaded = true;
+                keys_ok = nx2link::load_default_prod_keys(CardRoot(), prod_keys, keys_path, keys_error);
+            }
+            if (!keys_ok) {
+                game.error = keys_error;
+            } else {
+                nx2link::Sw1Metadata meta;
+                std::string error;
+                try {
+                    nx2link::Input input{std::filesystem::u8path(OnCard(game.path))};
+                    if (nx2link::read_sw1_metadata(input, prod_keys, meta, error)) {
+                        game.title_id = meta.base_title_id ? meta.base_title_id : meta.title_id;
+                        if (game.title_id) game.id = Hex16(game.title_id);
+                        game.is_switch1 = meta.platform == nx2link::PlatformKind::Switch1 || (meta.platform == nx2link::PlatformKind::Unknown);
+                        game.title = Flat(meta.title);
+                        game.publisher = Flat(meta.publisher);
+                        game.version = Flat(meta.display_version);
+                        if (meta.is_update) game.note = "update";
+                        else if (meta.is_dlc) game.note = "dlc";
+                        if (!meta.icon.empty() && !game.id.empty()) {
+                            MakeFolders(kCache);
+                            if (std::FILE* out = std::fopen(OnCard(std::string{kCache} + "/" + game.id + ".jpg").c_str(), "wb")) {
+                                std::fwrite(meta.icon.data(), 1, meta.icon.size(), out);
+                                std::fclose(out);
+                            }
+                        }
+                    } else {
+                        game.error = error;
+                    }
+                } catch (const std::exception& e) {
+                    game.error = e.what();
+                }
+            }
+        } else {
+            changed = true;
+            Nup::Info info;
+            std::string error;
+            if (Nup::Read(OnCard(game.path), info, error)) {
+                game.is_switch1 = (info.title_id >> 56) == 0x01;''')
     # Required by runtime_error on all supported compilers.
     patch(n,'#include <cstring>','#include <cstring>\n#include <stdexcept>')
     patch(n,'            mkdir(OnCard(card_path.substr(0, at)).c_str(), 0777);','            std::error_code ec; std::filesystem::create_directory(std::filesystem::u8path(OnCard(card_path.substr(0, at))),ec);')
