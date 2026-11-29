@@ -513,6 +513,7 @@ bool read_sw1_metadata(const Input& input, const KeySet& keys, Sw1Metadata& out,
 
     bool found_any_nca = false;
     bool got_control = false;
+    bool has_base_prog = false, has_bktr_prog = false, has_upd_tid = false, has_dlc_tid = false;
     for (const auto& e : entries) {
         const std::string low = lower_ascii(e.name);
         const bool is_nca = low.size() > 4 && low.substr(low.size() - 4) == ".nca";
@@ -525,12 +526,28 @@ bool read_sw1_metadata(const Input& input, const KeySet& keys, Sw1Metadata& out,
         found_any_nca = true;
         const uint8_t content_type = hdr[0x205];
         const uint64_t tid = rd64(hdr.data() + 0x210);
-        if (tid != 0 && (out.title_id == 0 || content_type == 0 || content_type == 2)) {
-            out.title_id = tid;
-            out.base_title_id = tid & ~0xFFFull;
-            out.is_update = (tid & 0xFFFull) == 0x800;
-            out.is_dlc = (tid & 0xFFFull) != 0 && !out.is_update;
-            out.platform = classify_title_id(out.base_title_id);
+        if (tid != 0) {
+            if ((tid & 0xFFFull) == 0x800) has_upd_tid = true;
+            else if ((tid & 0xFFFull) != 0) has_dlc_tid = true;
+            if (out.title_id == 0 || content_type == 0 || content_type == 2) {
+                out.title_id = tid;
+                out.base_title_id = tid & ~0xFFFull;
+                out.platform = classify_title_id(out.base_title_id);
+            }
+        }
+        if (content_type == 0) {
+            bool nca_is_bktr = false;
+            for (int i = 0; i < 4; ++i) {
+                const uint32_t mend = rd32(hdr.data() + 0x244 + i * 0x10);
+                if (!mend) continue;
+                const uint8_t* fsh = hdr.data() + 0x400 + i * 0x200;
+                if (std::memcmp(fsh + 0x110, "BKTR", 4) == 0 && std::memcmp(fsh + 0x130, "BKTR", 4) == 0) {
+                    nca_is_bktr = true;
+                    break;
+                }
+            }
+            if (nca_is_bktr) has_bktr_prog = true;
+            else has_base_prog = true;
         }
         if (is_nca && content_type == 2 && !got_control) {
             uint8_t key_gen = hdr[0x206];
@@ -565,6 +582,8 @@ bool read_sw1_metadata(const Input& input, const KeySet& keys, Sw1Metadata& out,
         error = "Nenhum NCA válido (verifique prod.keys)";
         return false;
     }
+    out.is_update = (has_bktr_prog || has_upd_tid) && !has_base_prog;
+    out.is_dlc = has_dlc_tid && !has_base_prog && !out.is_update;
     return true;
 }
 

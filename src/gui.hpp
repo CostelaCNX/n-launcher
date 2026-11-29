@@ -32,6 +32,8 @@ public:
 private:
     Request request(Action);
     void open_memory();
+    void open_update_picker();
+    void load_update_entries();
     void scan();void folders();void save();
     void text(SwitchFrontend::Ui::Canvas&,int,int,std::string_view,int=20,SwitchFrontend::Ui::u32=0);
     std::string fit(std::string,int,int);
@@ -41,8 +43,10 @@ private:
     SwitchFrontend::Ui::Font font;
     std::string folder{Flow::kDefaultGames},picker{ "/" },title,detail;
     std::vector<std::string> dirs;
-    enum class Screen {Library,Picker,Options,Message,Memory,Donor,DeleteConfirm,Update,Restart,Settings} screen{Screen::Library};
-    int selected{},cursor{},folder_cursor{},memory_cursor{},settings_cursor{},donor_cursor{};
+    enum class Screen {Library,Picker,Options,Message,Memory,Donor,DeleteConfirm,UpdatePicker,Update,Restart,Settings} screen{Screen::Library};
+    int selected{},cursor{},folder_cursor{},memory_cursor{},settings_cursor{},donor_cursor{},upd_cursor{};
+    std::string upd_picker{"/"};
+    std::vector<std::string> upd_entries;
     std::vector<DonorEntry> donors;
     std::string donor_reqs;
     std::uint64_t selected_donor{};
