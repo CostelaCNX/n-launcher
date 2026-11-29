@@ -72,6 +72,10 @@ void work(void* arg){
         }else if(job.request.action==nlauncher::Action::Probe){job.status(job.tr("Testando o carregador da sessão ativa…","Testing the active session loader…"));job.result=nx2link::run_loader_probe();}
         else if(job.request.action==nlauncher::Action::LaunchSw1||
                 (job.request.action==nlauncher::Action::Prepare&&(job.request.path.empty()||nx2link::detect_container_kind(job.request.path)!=nx2link::ContainerKind::Nup))){
+            if(lfs_in_place()){
+                char rmsg[384]{};
+                lfs_put_back(rmsg,sizeof rmsg);
+            }
             const bool launch_after=job.request.action==nlauncher::Action::LaunchSw1;
             if(launch_after){
                 job.status(job.tr("Verificando LayeredFS do kaiHEN…","Checking kaiHEN LayeredFS…"));

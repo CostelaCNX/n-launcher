@@ -174,6 +174,15 @@ static void copy_tree(const char *from, const char *to, const char *skip, int de
 
 static int move_back(const char *from, const char *to, int *bad) {
     if (!to[0] || !exists(from)) return 0;
+    if (exists(to)) {
+        // Destination was re-extracted while a previous LayeredFS copy was still staged:
+        // remove the stale staged copy under /kaihen/contents/ so restore never deadlocks.
+        rm_tree(from);
+        if (!exists(from)) {
+            say("  %s already exists; removed stale staged copy %s\n", to, from);
+            return 0;
+        }
+    }
     if (rename(from, to)) {
         say("  %s not moved back to %s\n", from, to);
         *bad = 1;
