@@ -215,6 +215,7 @@ int main(int argc,char** argv){
                     lg.save=job->sw1_info.save_size;
                     lg.journal=job->sw1_info.journal_size;
                     lg.mode=0;lg.chosen=0;lg.self=0;lg.warned=1;lg.bits_ok=1;
+                    lg.whole=1;lg.self_saves=nullptr;lg.card_save=0;lg.ngc=0;lg.svc_ok=1;
                     if(!job->request.id.empty()){
                         auto dcfg=Flow::ReadSettings(std::string(Flow::kHome)+"/"+job->request.id+"/game.cfg");
                         if(dcfg["donor_mode"]=="chosen"&&!dcfg["donor_id"].empty()){
@@ -249,7 +250,15 @@ int main(int argc,char** argv){
         }else if(req.action==Action::ListDonors){
             uint64_t ids[64]{};char names[64][80]{};
             const uint64_t gtid=req.id.empty()?0:std::strtoull(req.id.c_str(),nullptr,16);
-            const int n=lfs_titles(1,-1,gtid,0,ids,names,64);
+            int dkind=1,daspace=-1;
+            if(!req.id.empty()){
+                nx2link::Sw1ExtractInfo ex{};
+                if(nx2link::read_extracted_sw1_info(std::filesystem::u8path(Flow::OnCard(std::string(Flow::kHome)+"/"+req.id+"/game")),ex)){
+                    if(ex.kind>0)dkind=ex.kind;
+                    daspace=ex.aspace;
+                }
+            }
+            const int n=lfs_titles(dkind,daspace,gtid,0,ids,names,64);
             std::vector<DonorEntry> list;
             for(int i=0;i<n;++i)list.push_back({ids[i],names[i]});
             menu.open_donors(std::move(list));

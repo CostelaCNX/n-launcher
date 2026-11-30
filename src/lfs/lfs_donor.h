@@ -1,4 +1,4 @@
-// From nx2-layered (MIT; layered/lfs_donor.h of its development, 64fe62e), shared with it unchanged: changes made here go there
+// From nx2-layered (MIT; layered/lfs_donor.h of its development, e4708f5), shared with it unchanged: changes made here go there
 // too, and back. (cfg_read and cfg_write are nx2-layered's own: nx2-flow keeps a game's choice in its game.cfg.)
 //
 // Which titles a direct program's game can run in place of (its "donor"), and what Donor options chose for it. Shared by the
@@ -7,7 +7,7 @@
 // A game's kind, given at its build (tools/layered.py), and the rule of the donors it takes:
 //   1 a game for the earlier console, run in the compatibility mode: only a title of the same kind (a 01 id with no 04 beside it);
 //   2 a native game (a 04 id): only a native title;
-//   3 an enhanced edition (a 01 id that runs as 04): an enhanced edition, or a native title as the fallback;
+//   3 an enhanced edition (a 01 id that runs as 04): an enhanced edition only;
 //   4 a 32-bit game for the earlier console (its main.npdm's 64-bit flag clear): only a 32-bit title of the same kind, with the
 //     same address space. The process is made from the title's main.npdm, which can't be replaced: a 64-bit title makes a 64-bit
 //     process, where a 32-bit game's code can't run. A 64-bit game (kind 1) is never run in place of a 32-bit title, either.
@@ -26,13 +26,17 @@
 #pragma GCC diagnostic ignored "-Wunused-function"  // (each program uses some of these)
 
 enum { MODE_AUTO, MODE_CURRENT, MODE_RANDOM, MODE_TITLE };
+// (selfsave: the saves the game plays with when it runs in place of itself, its installed copy: 0 the console's own (the default,
+// and what a plain start of it uses), 1 to 9 a save slot of the card, swapped in as with any other donor. slot is for other donors)
+// (whole: the game's files (romfs.bin) served as its whole RomFS, in place of the title's own (romfs.whole put beside them in
+// kaiHEN's folder): what a game of many files needs. It takes a modified kaiHEN; stock kaiHEN ignores the mark. Yes by default)
 typedef struct {
-    int mode, self, slot, ask;
+    int mode, self, slot, ask, selfsave, whole, ngc;  // (ngc: the name filter's stand-in, an advanced option of Donor options)
     u64 title;
 } DonorCfg;
 
 static void cfg_read(const char *game, DonorCfg *c) {
-    c->mode = MODE_AUTO, c->self = 1, c->title = 0, c->slot = 1, c->ask = 1;
+    c->mode = MODE_AUTO, c->self = 1, c->title = 0, c->slot = 1, c->ask = 1, c->selfsave = 0, c->whole = 1, c->ngc = 1;
     char p[256], line[128];
     snprintf(p, sizeof p, "sdmc:/nx2/%s/donor.cfg", game);
     FILE *f = fopen(p, "r");
@@ -48,10 +52,14 @@ static void cfg_read(const char *game, DonorCfg *c) {
         else if (!strcmp(line, "title")) c->title = strtoull(v, NULL, 16);
         else if (!strcmp(line, "slot")) c->slot = atoi(v);
         else if (!strcmp(line, "ask")) c->ask = atoi(v) != 0;
+        else if (!strcmp(line, "selfsave")) c->selfsave = atoi(v);
+        else if (!strcmp(line, "whole")) c->whole = atoi(v) != 0;
+        else if (!strcmp(line, "ngc")) c->ngc = atoi(v) != 0;
     }
     fclose(f);
     if (c->mode == MODE_TITLE && !c->title) c->mode = MODE_AUTO;
     if (c->slot < 1 || c->slot > 9) c->slot = 1;
+    if (c->selfsave < 0 || c->selfsave > 9) c->selfsave = 0;
 }
 static int cfg_write(const char *game, const DonorCfg *c) {
     static const char *const modes[] = {"auto", "current", "random", "title"};
@@ -59,7 +67,8 @@ static int cfg_write(const char *game, const DonorCfg *c) {
     snprintf(p, sizeof p, "sdmc:/nx2/%s/donor.cfg", game);
     FILE *f = fopen(p, "w");
     if (!f) return -1;
-    fprintf(f, "mode=%s\nself=%d\nslot=%d\nask=%d\n", modes[c->mode], c->self, c->slot, c->ask);
+    fprintf(f, "mode=%s\nself=%d\nslot=%d\nask=%d\nselfsave=%d\nwhole=%d\nngc=%d\n", modes[c->mode], c->self, c->slot, c->ask, c->selfsave,
+            c->whole, c->ngc);
     if (c->title) fprintf(f, "title=%016llx\n", (unsigned long long)c->title);
     return fclose(f) ? -1 : 0;
 }
@@ -174,12 +183,122 @@ static int is_edition(u64 d) { return ((d >> 56) == 0x01 && has(base04(d))) || (
 // fs: that content's code, type 0), as a homebrew may under kaiHEN (full access to fs). Read once per title.
 static u64 npdm_ids[128];
 static int npdm_val[128], npdm_n;
+static u32 npdm_srs[128];
+// (and the system resource size of the last one read, main.npdm's word at 0x14: the memory the kernel keeps for the process's
+// objects. A game runs with its donor's, so one that needs more may close as it starts: logged, to compare. 0 when not read)
+static u32 npdm_srs_last;
+// (and, logged with it, its main thread's priority (0x0E), core (0x0F) and stack size (0x1C), the rest of the header a game runs
+// with from its donor's main.npdm)
+static u32 npdm_stack_last;
+static u8 npdm_prio_last, npdm_core_last;
+// (the title whose main.npdm is being read, for its copy: sdmc:/nx2/.npdm/<title>.npdm. A title's permissions (the services and
+// file system access its ACI allows) are a game's too in its place: the copy lets them be compared with the game's own)
+static u64 npdm_id_now;
+// (and the services the last one read allows a process to use: its ACI's service access control, client names only, each
+// followed by a space. A game uses its donor's: one whose donor doesn't allow a service it uses is refused it, and may close (a
+// game checking a name with ngc:u closed right after the name was entered, 2026-11-29). Empty when not read)
+static char npdm_sac_last[1024];
+static char npdm_sac[128][1024];
+static void npdm_services(const u8 *d, u64 size) {
+    npdm_sac_last[0] = 0;
+    if (size < 0x80) return;
+    u32 aci_off, aci_size;
+    memcpy(&aci_off, d + 0x70, 4), memcpy(&aci_size, d + 0x74, 4);
+    if (aci_off > size || aci_size > size - aci_off || aci_size < 0x40 || memcmp(d + aci_off, "ACI0", 4)) return;
+    const u8 *aci = d + aci_off;
+    u32 sac_off, sac_size;
+    memcpy(&sac_off, aci + 0x28, 4), memcpy(&sac_size, aci + 0x2C, 4);
+    if (sac_off > aci_size || sac_size > aci_size - sac_off) return;
+    size_t used = 0;
+    for (u32 at = 0; at < sac_size;) {
+        const u8 ctrl = aci[sac_off + at];
+        const u32 n = (ctrl & 7) + 1;
+        if (at + 1 + n > sac_size) break;
+        if (!(ctrl & 0x80) && used + n + 2 < sizeof npdm_sac_last) {  // (a client name: one it may use)
+            memcpy(npdm_sac_last + used, aci + sac_off + at + 1, n);
+            used += n;
+            npdm_sac_last[used++] = ' ';
+            npdm_sac_last[used] = 0;
+        }
+        at += 1 + n;
+    }
+}
+// The flags byte of main.npdm in a code file system, or -1.
+static int npdm_in(FsFileSystem *fs) {
+    int out = -1;
+    FsFile f;
+    if (R_SUCCEEDED(fsFsOpenFile(fs, "/main.npdm", FsOpenMode_Read, &f))) {
+        u8 h[0x20] = {0};
+        u64 got = 0;
+        if (R_SUCCEEDED(fsFileRead(&f, 0, h, sizeof h, FsReadOption_None, &got)) && got == sizeof h && !memcmp(h, "META", 4)) {
+            out = h[0x0C];
+            memcpy(&npdm_srs_last, h + 0x14, 4);
+            memcpy(&npdm_stack_last, h + 0x1C, 4);
+            npdm_prio_last = h[0x0E], npdm_core_last = h[0x0F];
+            s64 size = 0;
+            static u8 whole[0x10000];
+            if (R_SUCCEEDED(fsFileGetSize(&f, &size)) && size > 0 && size <= (s64)sizeof whole &&
+                R_SUCCEEDED(fsFileRead(&f, 0, whole, (u64)size, FsReadOption_None, &got)) && got == (u64)size)
+                npdm_services(whole, (u64)size);
+            if (npdm_id_now && size > 0 && size <= (s64)sizeof whole && got == (u64)size) {
+                char p[96];
+                mkdir("sdmc:/nx2/.npdm", 0777);
+                snprintf(p, sizeof p, "sdmc:/nx2/.npdm/%016llx.npdm", (unsigned long long)npdm_id_now);
+                FILE *copy = fopen(p, "wb");
+                if (copy) fwrite(whole, 1, (size_t)size, copy), fclose(copy);
+            }
+        }
+        fsFileClose(&f);
+    }
+    return out;
+}
+// Through Loader's file system service, as kaiHEN's HEN reads a game's policy (readSignedPolicy, common/policy_package.cpp): kaiHEN
+// gives each Switch 2 homebrew program a clone of the fsp-ldr root (hen/README.md), and its OpenCodeFileSystem (command 0) takes
+// the content attributes, the storage and the program id, and gives the program's code (its ExeFS) read-only. The request is built
+// here, so it doesn't hang on the libounce version's own fsldr call. The storages a game may be on, in the order HEN tries them.
+static int npdm_by_loader(u64 id) {
+    const Result init = fsldrInitialize();
+    if (R_FAILED(init)) {
+        say("  %016llx: fsp-ldr not given (result %x)\n", (unsigned long long)id, init);
+        return -1;
+    }
+    Service *ldr = fsldrGetServiceSession();
+    // (each storage with the content attributes HEN gives (1), then with none (0): a game card answered fs 2002-2998 with 1 and
+    // opened with 0 (2026-11-29). Built-in and SD answer "not found" (lr 2008-0002) for a title that isn't there)
+    static const u8 storages[6] = {NcmStorageId_BuiltInUser, NcmStorageId_BuiltInUser, NcmStorageId_SdCard, NcmStorageId_SdCard,
+                                   NcmStorageId_GameCard, NcmStorageId_GameCard};
+    static const u8 attrs[6] = {1, 0, 1, 0, 0, 1};
+    int out = -1;
+    Result last = 0;
+    for (int k = 0; k < 6 && out < 0; k++) {
+        const struct {
+            u8 attributes;
+            u8 storage_id;
+            u8 pad[6];
+            u64 program_id;
+        } in = {attrs[k], storages[k], {0}, id};
+        static u8 code_info[0x1a4];
+        FsFileSystem fs;
+        const Result rc = serviceDispatchIn(ldr, 0, in, .buffer_attrs = {SfBufferAttr_HipcMapAlias | SfBufferAttr_Out},
+                                            .buffers = {{code_info, sizeof code_info}}, .out_num_objects = 1, .out_objects = &fs.s);
+        if (R_SUCCEEDED(rc)) {
+            out = npdm_in(&fs);
+            fsFsClose(&fs);
+        }
+        last = rc;
+    }
+    if (out < 0) say("  %016llx: its code couldn't be opened through fsp-ldr (the last result %x)\n", (unsigned long long)id, last);
+    fsldrExit();
+    return out;
+}
 static int npdm_flags(u64 id) {
     for (int k = 0; k < npdm_n; k++)
         if (npdm_ids[k] == id) return npdm_val[k];
-    int out = -1;
+    npdm_id_now = id, npdm_sac_last[0] = 0;
+    int out = npdm_by_loader(id);
+    npdm_id_now = 0;
     static const NcmStorageId storages[3] = {NcmStorageId_SdCard, NcmStorageId_BuiltInUser, NcmStorageId_GameCard};
-    if (R_SUCCEEDED(ncmInitialize())) {
+    if (out < 0 && R_SUCCEEDED(ncmInitialize())) {  // (the earlier way, kept as a fallback: fs refuses it under kaiHEN)
         for (int k = 0; k < 3 && out < 0; k++) {
             NcmContentMetaDatabase db;
             if (R_FAILED(ncmOpenContentMetaDatabase(&db, storages[k]))) continue;
@@ -210,9 +329,66 @@ static int npdm_flags(u64 id) {
         }
         ncmExit();
     }
-    if (npdm_n < 128) npdm_ids[npdm_n] = id, npdm_val[npdm_n++] = out;
-    say("  %016llx: main.npdm %s\n", (unsigned long long)id, out < 0 ? "can't be read" : (out & 1) ? "64-bit" : "32-bit");
+    if (npdm_n < 128) {
+        snprintf(npdm_sac[npdm_n], sizeof npdm_sac[0], "%s", out < 0 ? "" : npdm_sac_last);
+        npdm_ids[npdm_n] = id, npdm_srs[npdm_n] = out < 0 ? 0 : npdm_srs_last, npdm_val[npdm_n++] = out;
+    }
+    npdm_sac_last[0] = 0;
+    say("  %016llx: main.npdm %s", (unsigned long long)id, out < 0 ? "can't be read" : (out & 1) ? "64-bit" : "32-bit");
+    if (out >= 0)
+        say(", system resource size %u KB; main thread: stack %u KB, priority %u, core %u", (unsigned)(npdm_srs_last >> 10),
+            (unsigned)(npdm_stack_last >> 10), npdm_prio_last, npdm_core_last);
+    say("\n");
+    npdm_srs_last = 0;
     return out;
+}
+// The services a title allows a process to use, as its main.npdm says ("name " each); NULL if it can't be read.
+static const char *title_services(u64 id) {
+    if (npdm_flags(id) < 0) return NULL;
+    for (int k = 0; k < npdm_n; k++)
+        if (npdm_ids[k] == id) return npdm_sac[k][0] ? npdm_sac[k] : NULL;
+    return NULL;
+}
+// The services in `game` ("name " each, the game's own main.npdm's) that `allowed` (a donor's) doesn't have, into out as
+// "a, b"; how many. A name in `allowed` ending in '*' allows every name it begins.
+static int services_missing(const char *game, const char *allowed, char *out, size_t size) {
+    int n = 0;
+    out[0] = 0;
+    for (const char *s = game; *s;) {
+        const char *e = strchr(s, ' ');
+        const size_t len = e ? (size_t)(e - s) : strlen(s);
+        int found = 0;
+        for (const char *a = allowed; *a && !found;) {
+            const char *ae = strchr(a, ' ');
+            const size_t alen = ae ? (size_t)(ae - a) : strlen(a);
+            found = (alen == len && !strncmp(a, s, len)) || (alen && a[alen - 1] == '*' && alen - 1 <= len && !strncmp(a, s, alen - 1));
+            a = ae ? ae + 1 : a + alen;
+        }
+        if (!found && len) {
+            if (strlen(out) + len + 3 < size) snprintf(out + strlen(out), size - strlen(out), "%s%.*s", n ? ", " : "", (int)len, s);
+            n++;
+        }
+        s = e ? e + 1 : s + len;
+    }
+    return n;
+}
+// A title's system resource size, as its main.npdm says; -1 if it can't be read.
+static long long title_srs(u64 id) {
+    if (npdm_flags(id) < 0) return -1;
+    for (int k = 0; k < npdm_n; k++)
+        if (npdm_ids[k] == id) return npdm_srs[k];
+    return -1;
+}
+// The game's own system resource size (its main.npdm's, given at the build or by its direct.txt): the memory the kernel keeps for
+// its process's objects. A game runs with its donor's main.npdm, and so with the donor's size: one that needs more than the donor
+// keeps closes as it starts. A game asking for 16 MB closed at once in place of a title that keeps none, whatever its save
+// (2026-11-29); games asking for none run in place of it. So a title known to keep less than the game needs is never a donor
+// (of_kind); one whose main.npdm can't be read is let through.
+static u32 lfs_srs;
+static int srs_fits(u64 d) {
+    if (!lfs_srs) return 1;  // (none asked. The game itself keeps what it asks for, so it fits as any other)
+    const long long s = title_srs(d);
+    return s < 0 || s >= lfs_srs;
 }
 static int is_32bit(u64 d) {  // (known to be: a title whose main.npdm can't be read is taken as 64-bit, as most are)
     const int f = npdm_flags(d);
@@ -228,20 +404,27 @@ static int lfs_by_hand;
 static int bits_unknown(u64 d) { return npdm_flags(d) < 0; }
 
 static int is_native(u64 d) { return (d >> 56) == 0x04 && !has(base01(d)); }  // (a native game: not an enhanced edition's 04)
-// The kind of title a donor of a game of this kind is. An enhanced edition's game takes an enhanced edition first and a native
-// title second: `prefer` is 1 on the first pass, 0 on the second (on which either is taken).
+// The kind of title a donor of a game of this kind is. An enhanced edition's game takes an enhanced edition only. Not a native
+// title: one went black at once, before any logo (its graphics go through nvdrv, which a native title's process is refused).
+// Not a compatibility-mode title either: in place of one (64-bit), its update for the newer console closed with an error as it
+// started (2026-11-29). (`prefer` is kept for the two passes the callers make for this kind.)
 static int of_kind(int kind, u64 d, int prefer) {
+    if (!srs_fits(d)) return 0;  // (a title known to keep less system memory for the process than the game needs: above)
     if (kind == 1) return is_compat(d) && !is_32bit(d);
     if (kind == 4)
         return is_compat(d) && ((lfs_self && ((lfs_self ^ d) & ~0xFFFull) == 0) || (is_32bit(d) && (lfs_aspace < 0 || ((npdm_flags(d) >> 1) & 7) == lfs_aspace)) ||
                                 (lfs_by_hand && bits_unknown(d)));
     if (kind == 2) return is_native(d);
-    if (kind == 3) return prefer ? is_edition(d) : (is_native(d) || is_edition(d));
+    if (kind == 3) return (void)prefer, is_edition(d);
     return 0;
 }
 // a title's own kind, as the options show it
 static const char *kind_of_title(u64 d) {
-    return is_edition(d) ? "enhanced edition" : is_native(d) ? "native" : !is_compat(d) ? "?" : is_32bit(d) ? "compatibility mode, 32-bit" : "compatibility mode";
+    if (is_edition(d)) return "enhanced edition";
+    if (is_native(d)) return "native";
+    if (!is_compat(d)) return "?";
+    const int flags = npdm_flags(d);  // (its main.npdm, through kaiHEN's fsp-ldr: read once per title)
+    return flags < 0 ? "compatibility mode, 32/64-bit not read" : (flags & 1) ? "compatibility mode, 64-bit" : "compatibility mode, 32-bit";
 }
 static const char *kind_name(int kind) {
     return kind == 1 ? "a compatibility-mode game" : kind == 2 ? "a native game" : kind == 3 ? "an enhanced edition"
@@ -251,10 +434,10 @@ static const char *kind_rule(int kind) {
     return kind == 1   ? "Runs in place of a 64-bit compatibility-mode title only."
            : kind == 2 ? "Runs in place of a native title only."
            : kind == 4 ? "Runs in place of a 32-bit compatibility-mode title only (the same address space)."
-                       : "Runs in place of an enhanced edition, or of a native title when there is none.";
+                       : "Runs in place of an enhanced edition only.";
 }
 // Titles never used as a donor, whatever is chosen (automatic, at random, or by hand): kept out at the user's request. Its 01
-// and 04 ids alike. Includes SmileBASIC 4 (full/demo) and Seedsow Lullaby (demo/full) so exploit entrypoints and their saves are never touched!
+// and 04 ids alike.
 static const u64 never_donors[] = {
     0x0100c3601518c000ull, // Civilization VII
     0x0100c9100b06a000ull, // SmileBASIC 4

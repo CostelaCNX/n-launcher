@@ -1,4 +1,4 @@
-// From nx2-layered (MIT; layered/lfs_core.h of its development, 01ebef9), shared with it: changes made here go there too, and
+// From nx2-layered (MIT; layered/lfs_core.h of its development, e4708f5), shared with it: changes made here go there too, and
 // back. nx2-flow's one change: swap_out_dir, swap_out with the slot's folder given whole (nx2-flow keeps a game's saves in its
 // own folder).
 //
@@ -60,6 +60,44 @@ static void slot_dir_at(char *out, size_t size, const char *root, const char *ga
     else snprintf(out, size, "%s/%s/save-lfs-%d", root, game, slot);
 }
 static void slot_dir(char *out, size_t size, const char *game, int slot) { slot_dir_at(out, size, ROOT, game, slot); }
+// The launcher's additions taken out of a game's code in kaiHEN's folder, before the code goes back to the game's folder (home):
+// the sdk with the name filter needing no service (the launcher moved it in from home/ngc-sdk.nso and set the game's own aside as
+// sdk.nx2): it goes back to home, and the game's own back in place. The main.npdm.srs.<hex> mark (the system resource size, for
+// the modified kaiHEN), which the launcher makes anew at each start, is removed. And from the first try at the filter (a module
+// in a subsdk slot whose stub was set aside as <slot>.stub.nx2), the module removed and the stub given back. Nothing else.
+static void stand_in_out(const char *exefs, const char *home) {
+    char sdk[400], aside[400], kept[400];
+    snprintf(sdk, sizeof sdk, "%s/sdk", exefs), snprintf(aside, sizeof aside, "%s/sdk.nx2", exefs);
+    snprintf(kept, sizeof kept, "%s/ngc-sdk.nso", home);
+    if (exists(aside)) {
+        if (exists(sdk) && (exists(kept) ? remove(sdk) : rename(sdk, kept))) say("  %s not moved back to %s\n", sdk, kept);
+        if (rename(aside, sdk)) say("  %s not put back as %s\n", aside, sdk);
+    }
+    DIR *d = opendir(exefs);
+    if (!d) return;
+    char names[10][64];
+    int n = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) && n < 10) {
+        const size_t len = strlen(e->d_name);
+        if ((len > 9 && !strcmp(e->d_name + len - 9, ".stub.nx2")) || !strncmp(e->d_name, "main.npdm.srs.", 14))
+            snprintf(names[n++], sizeof names[0], "%s", e->d_name);
+    }
+    closedir(d);
+    for (int k = 0; k < n; k++) {
+        char from[400], to[400];
+        snprintf(from, sizeof from, "%s/%s", exefs, names[k]);
+        if (!strncmp(names[k], "main.npdm.srs.", 14)) {
+            remove(from);
+            continue;
+        }
+        const size_t len = strlen(names[k]);
+        snprintf(to, sizeof to, "%s/%.*s", exefs, (int)(len - 9), names[k]);  // (the module: "subsdk9")
+        remove(to);
+        snprintf(to, sizeof to, "%s/%.*s", exefs, (int)(len - 4), names[k]);  // (its stub: "subsdk9.stub")
+        if (rename(from, to)) say("  %s not put back as %s\n", from, to);
+    }
+}
 static int put_back_at(const char *state, const char *root) {
     FILE *f = fopen(state, "r");
     if (!f) return 0;
@@ -80,9 +118,18 @@ static int put_back_at(const char *state, const char *root) {
     snprintf(home, sizeof home, "%s/%s", root, game);
     int bad = 0;
     snprintf(from, sizeof from, "%s/exefs", at), snprintf(to, sizeof to, "%s/exefs", home);
+    stand_in_out(from, home);  // (the launcher's additions to the game's code, out first)
     if (exists(from) && rename(from, to)) say("  %s not moved back to %s\n", from, to), bad = 1;
     snprintf(from, sizeof from, "%s/romfs.bin", at), snprintf(to, sizeof to, "%s/romfs.bin", home);
     if (exists(from) && rename(from, to)) say("  %s not moved back to %s\n", from, to), bad = 1;
+    snprintf(from, sizeof from, "%s/romfs.whole", at), snprintf(to, sizeof to, "%s/romfs.whole", home);  // (its mark, when it has one)
+    // (an empty mark: when the game's folder has one already, the one in kaiHEN's folder is only taken out. Moved over it, the
+    // rename failed and the mark stayed in the title's place, to be set aside as that title's own mods at the next start)
+    if (exists(from) && (exists(to) ? remove(from) : rename(from, to))) say("  %s not moved back to %s\n", from, to), bad = 1;
+    snprintf(from, sizeof from, "%s/romfs.layer.bin", at), snprintf(to, sizeof to, "%s/romfs.layer.bin", home);  // (its layer)
+    if (exists(from) && rename(from, to)) say("  %s not moved back to %s\n", from, to), bad = 1;
+    snprintf(from, sizeof from, "%s/romfs", at), snprintf(to, sizeof to, "%s/romfs", home);  // (its loose files)
+    if (is_dir(from) && rename(from, to)) say("  %s not moved back to %s\n", from, to), bad = 1;
     if (!bad) {
         rmdir(at);
         if (kept) {
