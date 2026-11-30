@@ -30,7 +30,15 @@ void chunk_path(char* out,const char* base,u32 part){
 extern "C" int nl_input_open(const char* path){
     close_source();
     try{
-        nx2link::Input input{std::filesystem::u8path(path)};nx2link::inspect(input);
+        nx2link::Input input{std::filesystem::u8path(path)};
+        // Validate the 128-byte NUP v1 header and total size without allocating a 30-64 MiB TOC
+        // on the loader's 64 MiB mimalloc heap (game.c loads the TOC into nx2_big_at).
+        if(input.size()<0x80)return -1;
+        u8 h[0x80];
+        input.read(0,h,sizeof h);
+        if(std::memcmp(h,"NUP\1",4)!=0)return -1;
+        const u64 toc_at=le(h+8,8),toc_len=le(h+16,8),blob=le(h+0x38,8),declared=le(h+0x40,8);
+        if(declared!=input.size()||toc_at<0x80||toc_len<0x30||toc_at>input.size()||toc_len>input.size()-toc_at||blob<toc_at+toc_len||blob>input.size())return -1;
         if(input.parts().size()>128)return -1;
         auto* fs=fsdevGetDeviceFileSystem("sdmc");if(!fs)return -1;
         for(const auto& p:input.parts()){
