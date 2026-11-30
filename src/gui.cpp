@@ -198,19 +198,40 @@ Request Menu::update(Keys k){
     }
     if(screen==Screen::DeleteConfirm){
         if(k.b){screen=Screen::Options;return {};}
+        const auto& g=games[selected];
+        const bool has_orig=!g.path.empty(),has_prep=sw1_extracted(g);
+        std::vector<int> modes;
+        if(has_orig&&has_prep)modes.push_back(0); // delete original only
+        if(has_prep)modes.push_back(1);           // delete extracted game/ only
+        if(has_orig)modes.push_back(2);           // delete original (+ extracted if any)
+        if(modes.empty()){screen=Screen::Options;return {};}
+        if(delete_cursor>=int(modes.size()))delete_cursor=int(modes.size())-1;
+        if(k.up&&delete_cursor>0)--delete_cursor;
+        if(k.down&&delete_cursor+1<int(modes.size()))++delete_cursor;
         if(k.a){
             try{
-                const auto g=games[selected];
-                if(g.path.empty())throw std::runtime_error(tr("O arquivo original já foi removido.","The original file was already removed."));
-                if(!sw1_extracted(g))throw std::runtime_error(tr("O jogo ainda não foi extraído.","The game has not been extracted yet."));
-                const auto target=std::filesystem::u8path(Flow::OnCard(g.path));
+                const int mode=modes[delete_cursor];
                 std::error_code ec;
-                std::filesystem::remove_all(target,ec);
-                if(ec)throw std::runtime_error(ec.message());
+                if(mode==0||mode==2){
+                    std::filesystem::remove_all(std::filesystem::u8path(Flow::OnCard(g.path)),ec);
+                    if(ec)throw std::runtime_error(ec.message());
+                }
+                if(mode==1||(mode==2&&has_prep)){
+                    std::filesystem::remove_all(std::filesystem::u8path(Flow::OnCard(g.Folder()+"/game")),ec);
+                    if(ec)throw std::runtime_error(ec.message());
+                }
                 scan();
-                report(tr("Arquivo original excluído","Original file deleted"),
-                       tr("Espaço liberado no cartão SD. O jogo extraído e os saves foram preservados na biblioteca.",
-                          "SD card space freed. The extracted game and saves remain available in your library."));
+                if(mode==0)report(tr("Arquivo original excluído","Original file deleted"),
+                                  tr("Espaço liberado no cartão SD. A preparação extraída e os saves foram preservados.",
+                                     "SD card space freed. The extracted game and saves were preserved."));
+                else if(mode==1)report(tr("Preparação excluída","Preparation deleted"),
+                                       has_orig?tr("Dados extraídos removidos. O arquivo original e os saves foram preservados.",
+                                                   "Extracted data removed. The original file and saves were preserved.")
+                                               :tr("Jogo removido da biblioteca. Os saves em lfs-save foram preservados.",
+                                                   "Game removed from library. Saves in lfs-save were preserved."));
+                else report(tr("Arquivos excluídos","Files deleted"),
+                            tr("Jogo removido da biblioteca para liberar espaço no SD. Os saves foram preservados.",
+                               "Game removed from library to free SD space. Saves were preserved."));
             }catch(const std::exception& e){report(tr("Não foi possível excluir","Could not delete"),e.what());}
         }
         return {};
@@ -262,7 +283,7 @@ Request Menu::update(Keys k){
                 if(cursor==1){screen=Screen::Library;return request(Action::Prepare);}
                 if(cursor==2){open_update_picker();return {};}
                 if(cursor==3){
-                    if(sw1_extracted(g)&&!g.path.empty()){screen=Screen::DeleteConfirm;return {};}
+                    if(!g.path.empty()||sw1_extracted(g)){delete_cursor=0;screen=Screen::DeleteConfirm;return {};}
                     return {};
                 }
                 if(cursor==4){screen=Screen::Library;return request(Action::Logs);}
@@ -391,7 +412,6 @@ void Menu::draw(Canvas& c){
             std::string row_str[6];
             if(g.format!="nup"){
                 const std::string upd=effective_update(g);
-                const bool can_del_src=sw1_extracted(g)&&!g.path.empty();
                 row_str[0]=tr("Doador (LayeredFS)","Donor title (LayeredFS)");
                 row_str[1]=!upd.empty()
                     ?(std::string(tr("Aplicar update","Apply update"))+(g.update_version.empty()?"":(" v"+g.update_version))+tr(" / Re-extrair"," / Re-extract"))
@@ -399,9 +419,7 @@ void Menu::draw(Canvas& c){
                 row_str[2]=!upd.empty()
                     ?(std::string(tr("Update: ","Update: "))+basename_of(upd))
                     :(update_is_disabled(g)?tr("Update: Desativado (alterar)","Update: Disabled (change)"):tr("Selecionar update manualmente (.nsp/.nsz)","Select update manually (.nsp/.nsz)"));
-                row_str[3]=can_del_src
-                    ?tr("Excluir arquivo original (.nsp/.xci/.nsz)","Delete original file (.nsp/.xci/.nsz)")
-                    :tr("Excluir original (extraia primeiro)","Delete original (extract first)");
+                row_str[3]=tr("Excluir arquivos / preparação…","Delete files / preparation…");
                 row_str[4]=tr("Ver registros da última operação","View last operation logs");
                 row_str[5]=tr("Voltar à biblioteca","Back to library");
             }else{
@@ -427,12 +445,25 @@ void Menu::draw(Canvas& c){
             text(c,273,574,tr("A  Selecionar/Abrir  ·  X  Automático  ·  B  Voltar","A  Select/Open  ·  X  Automatic  ·  B  Back"),17,accent);
         }else if(screen==Screen::DeleteConfirm){
             const auto& g=games[selected];
-            text(c,270,179,tr("Excluir arquivo original?","Delete original file?"),28);
-            text(c,273,225,fit(g.title,730,21),21,accent);
-            text(c,273,262,fit(g.path,730,16),16,muted);
-            const char* warn=tr("Apenas o arquivo original (.nsp/.xci/.nsz) será apagado para liberar espaço no SD. O jogo extraído e os seus saves permanecem intactos na biblioteca.",
-                                "Only the original (.nsp/.xci/.nsz) file will be deleted to free SD space. The extracted game and your saves remain intact in your library.");
-            int y=322;for(const auto& row:WrapLines(font,warn,19,720)){text(c,273,y,row,19,white);y+=30;}
+            const bool has_orig=!g.path.empty(),has_prep=sw1_extracted(g);
+            std::vector<std::pair<std::string,std::string>> opts;
+            if(has_orig&&has_prep)opts.push_back({tr("Excluir arquivo original (.nsp/.xci/.nsz)","Delete original file (.nsp/.xci/.nsz)"),
+                                                  tr("Mantém a preparação extraída pronta para jogar.","Keeps the extracted game ready to play.")});
+            if(has_prep)opts.push_back({tr("Excluir preparação (dados extraídos)","Delete preparation (extracted data)"),
+                                        has_orig?tr("Libera espaço e mantém o arquivo original.","Frees space and keeps the original file.")
+                                                :tr("Remove o jogo da biblioteca.","Removes the game from the library.")});
+            if(has_orig)opts.push_back({has_prep?tr("Excluir original + preparação","Delete original + preparation")
+                                                :tr("Excluir arquivo original (.nsp/.xci/.nsz)","Delete original file (.nsp/.xci/.nsz)"),
+                                        tr("Remove o jogo da biblioteca para liberar espaço.","Removes the game from the library to free space.")});
+            text(c,270,175,tr("Excluir arquivos do jogo","Delete game files"),28);
+            text(c,270,210,fit(g.title,730,18),18,accent);
+            for(int i=0;i<int(opts.size());++i){
+                int y=240+i*74;
+                c.FillRoundRect(265,y,750,62,10,delete_cursor==i?MakeColor(88,40,40):bg);
+                text(c,284,y+28,fit(opts[i].first,710,19),19,delete_cursor==i?MakeColor(255,171,123):white);
+                text(c,284,y+50,fit(opts[i].second,710,15),15,muted);
+            }
+            text(c,273,490,tr("Os seus saves (lfs-save) são sempre preservados.","Your saves (lfs-save) are always preserved."),17,muted);
             text(c,273,574,tr("A  Confirmar exclusão   ·   B  Cancelar","A  Confirm delete   ·   B  Cancel"),18,MakeColor(255,171,123));
         }else if(screen==Screen::Donor){
             text(c,270,170,tr("Título doador (Switch 1)","Donor title (Switch 1)"),26);
