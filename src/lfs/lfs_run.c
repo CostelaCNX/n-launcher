@@ -104,6 +104,7 @@ typedef struct {
 } FlowState;
 
 static int state_write(const FlowState *s) {
+    mkdir("sdmc:/nx2-flow", 0777);
     FILE *f = fopen(FLOW_STATE, "w");
     if (!f) return -1;
     fprintf(f, "nx2-flow layered 1\nhome\t%s\nfolder\t%016llx\nkept\t%d\ndonor\t%016llx\nsaves\t%d\nslot\t%s\nmods\t%s\npatches\t%s\nromfs_dir\t%d\n",

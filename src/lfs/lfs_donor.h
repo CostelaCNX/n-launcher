@@ -242,6 +242,7 @@ static int npdm_in(FsFileSystem *fs) {
                 npdm_services(whole, (u64)size);
             if (npdm_id_now && size > 0 && size <= (s64)sizeof whole && got == (u64)size) {
                 char p[96];
+                mkdir("sdmc:/nx2", 0777);
                 mkdir("sdmc:/nx2/.npdm", 0777);
                 snprintf(p, sizeof p, "sdmc:/nx2/.npdm/%016llx.npdm", (unsigned long long)npdm_id_now);
                 FILE *copy = fopen(p, "wb");
