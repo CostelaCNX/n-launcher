@@ -215,7 +215,7 @@ int main(int argc,char** argv){
                     lg.save=job->sw1_info.save_size;
                     lg.journal=job->sw1_info.journal_size;
                     lg.mode=0;lg.chosen=0;lg.self=0;lg.warned=1;lg.bits_ok=1;
-                    lg.whole=1;lg.self_saves=nullptr;lg.card_save=0;lg.ngc=0;lg.svc_ok=1;
+                    lg.whole=0;lg.self_saves=nullptr;lg.card_save=0;lg.ngc=0;lg.svc_ok=1;
                     if(!job->request.id.empty()){
                         auto dcfg=Flow::ReadSettings(std::string(Flow::kHome)+"/"+job->request.id+"/game.cfg");
                         if(dcfg["donor_mode"]=="chosen"&&!dcfg["donor_id"].empty()){
