@@ -327,13 +327,16 @@ static u64 pick(void) {
         }
         return d;
     }
+    for (int srs_only = (lfs_srs > 0 ? 1 : 0); srs_only >= 0; srs_only--)
     for (save_first = 1; save_first >= 0; save_first--) {
         if (G->mode == MODE_RANDOM) {
             static u64 cands[512];
             int n = 0;
             for (int pass = 0; pass < passes && !n; pass++)
                 for (int k = 0; k < lfs_n; k++)
-                    if (allowed(lfs_ids[k], pass == 0) && usable(lfs_ids[k])) cands[n++] = lfs_ids[k];
+                    if (allowed(lfs_ids[k], pass == 0) && usable(lfs_ids[k]) &&
+                        (!srs_only || title_srs(lfs_ids[k]) >= (s64)lfs_srs))
+                        cands[n++] = lfs_ids[k];
             if (n) {
                 const u64 d = cands[randomGet64() % (u64)n];
                 say("at random, of %d that can start now%s\n", n, save_first ? " with a save large enough" : "");
@@ -344,16 +347,14 @@ static u64 pick(void) {
             for (int pass = 0; pass < passes; pass++) {
                 const int prefer = pass == 0;
                 u64 d = 0;
-                if (host && has(host) && allowed(host, prefer) && usable(host)) d = host;
-                if (!d && lfs_srs > 0) {
-                    for (int k = 0; k < lfs_n && !d; k++)
-                        if (!is_self(lfs_ids[k]) && allowed(lfs_ids[k], prefer) && usable(lfs_ids[k]) &&
-                            title_srs(lfs_ids[k]) >= (s64)lfs_srs)
-                            d = lfs_ids[k];
-                }
+                if (host && has(host) && allowed(host, prefer) && usable(host) &&
+                    (!srs_only || title_srs(host) >= (s64)lfs_srs)) d = host;
                 for (int k = 0; k < lfs_n && !d; k++)
-                    if (!is_self(lfs_ids[k]) && allowed(lfs_ids[k], prefer) && usable(lfs_ids[k])) d = lfs_ids[k];
-                if (!d && has(G->title) && allowed(G->title, prefer) && usable(G->title)) d = G->title;
+                    if (!is_self(lfs_ids[k]) && allowed(lfs_ids[k], prefer) && usable(lfs_ids[k]) &&
+                        (!srs_only || title_srs(lfs_ids[k]) >= (s64)lfs_srs))
+                        d = lfs_ids[k];
+                if (!d && has(G->title) && allowed(G->title, prefer) && usable(G->title) &&
+                    (!srs_only || title_srs(G->title) >= (s64)lfs_srs)) d = G->title;
                 if (d) {
                     save_first = 0;
                     return d;
