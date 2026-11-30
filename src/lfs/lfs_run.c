@@ -345,6 +345,12 @@ static u64 pick(void) {
                 const int prefer = pass == 0;
                 u64 d = 0;
                 if (host && has(host) && allowed(host, prefer) && usable(host)) d = host;
+                if (!d && lfs_srs > 0) {
+                    for (int k = 0; k < lfs_n && !d; k++)
+                        if (!is_self(lfs_ids[k]) && allowed(lfs_ids[k], prefer) && usable(lfs_ids[k]) &&
+                            title_srs(lfs_ids[k]) >= (s64)lfs_srs)
+                            d = lfs_ids[k];
+                }
                 for (int k = 0; k < lfs_n && !d; k++)
                     if (!is_self(lfs_ids[k]) && allowed(lfs_ids[k], prefer) && usable(lfs_ids[k])) d = lfs_ids[k];
                 if (!d && has(G->title) && allowed(G->title, prefer) && usable(G->title)) d = G->title;
