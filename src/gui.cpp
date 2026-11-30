@@ -49,6 +49,32 @@ bool update_is_disabled(const Flow::Game& g){
     return !g.id.empty()&&game_settings(g)["update_path"]=="off";
 }
 std::string basename_of(const std::string& p){auto n=p.find_last_of('/');return n==std::string::npos?p:p.substr(n+1);}
+bool remove_tree_safe(const std::filesystem::path& p,std::string& err,int depth=0){
+    if(depth>32){err="Directory too deep";return false;}
+    std::error_code ec;
+    if(!std::filesystem::exists(p,ec))return true;
+    if(std::filesystem::is_directory(p,ec)){
+        std::vector<std::filesystem::path> children;
+        {
+            std::filesystem::directory_iterator it(p,ec);
+            if(ec){err=ec.message();return false;}
+            for(;it!=std::filesystem::directory_iterator();it.increment(ec)){
+                if(ec){err=ec.message();return false;}
+                children.push_back(it->path());
+            }
+        }
+        // Directory handle must be closed before unlinking children on Horizon OS sdmc:.
+        for(const auto& ch:children){
+            if(!remove_tree_safe(ch,err,depth+1))return false;
+        }
+    }
+    std::filesystem::remove(p,ec);
+    if(ec){
+        std::error_code ec2;
+        if(std::filesystem::exists(p,ec2)){err=ec.message();return false;}
+    }
+    return true;
+}
 }
 void Menu::text(Canvas& c,int x,int y,std::string_view s,int size,u32 color){font.Draw(c,x,y,s,size,color?color:white);}
 std::string Menu::fit(std::string s,int width,int size){
@@ -211,14 +237,12 @@ Request Menu::update(Keys k){
         if(k.a){
             try{
                 const int mode=modes[delete_cursor];
-                std::error_code ec;
+                std::string derr;
                 if(mode==0||mode==2){
-                    std::filesystem::remove_all(std::filesystem::u8path(Flow::OnCard(g.path)),ec);
-                    if(ec)throw std::runtime_error(ec.message());
+                    if(!remove_tree_safe(std::filesystem::u8path(Flow::OnCard(g.path)),derr))throw std::runtime_error(derr);
                 }
                 if(mode==1||(mode==2&&has_prep)){
-                    std::filesystem::remove_all(std::filesystem::u8path(Flow::OnCard(g.Folder()+"/game")),ec);
-                    if(ec)throw std::runtime_error(ec.message());
+                    if(!remove_tree_safe(std::filesystem::u8path(Flow::OnCard(g.Folder()+"/game")),derr))throw std::runtime_error(derr);
                 }
                 scan();
                 if(mode==0)report(tr("Arquivo original excluído","Original file deleted"),
