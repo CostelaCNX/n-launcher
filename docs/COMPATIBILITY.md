@@ -26,7 +26,7 @@ Requires **kaiHEN `20261128.1` or newer** (LayeredFS enabled), `/switch/prod.key
 
 | Title | Format | Status | Version | Notes |
 |---|---|---|---|---|
-| **The Legend of Zelda: Link's Awakening** | SW1 · NSP (LayeredFS) | Working | 0.0.23 | Validated on console using **Pokémon Sword** as donor host (`SysRes 0 MB`); BKTR update `.nsp` patching validated on `0.0.24`. |
+| **The Legend of Zelda: Link's Awakening** | SW1 · NSP (LayeredFS) | Working | 0.0.23 | Validated on console using **Pokémon Sword** or **Pokémon FireRed** as donor host (`SysRes 0 MB`); BKTR update `.nsp` patching validated on `0.0.24`. |
 | **Kynseed** | SW1 · NSP (LayeredFS) | Working | 0.0.23 | Validated on console using **Pokémon Sword** as donor host (`SysRes 0 MB`). |
 | **Super Mario Party** | SW1 · NSP (LayeredFS) | Working | 0.0.23 | Validated on console using **Pokémon Sword** as donor host (`SysRes 0 MB`). |
 | **Scott Pilgrim EX** | SW1 · NSZ (LayeredFS) | Working | 0.0.24 | Streaming `.nsz` decompression validated on console using **Pokémon Legends: Arceus** as donor host. |
@@ -37,3 +37,4 @@ Requires **kaiHEN `20261128.1` or newer** (LayeredFS enabled), `/switch/prod.key
 | **1-2-Switch** | SW1 · NSP (LayeredFS) | Not working yet (donor-limited) | 0.0.23 | Extracts cleanly, but `main.npdm` requires a legacy 64-bit **`aspace=1` (36-bit / 2017)** Switch 1 donor; crashes on *Pokémon Sword* and *Let's Go, Pikachu!*. |
 | **Pokémon: Let's Go, Pikachu!** | SW1 · NSP (LayeredFS) | Not working yet (donor-limited) | 0.0.23 | Extracts cleanly, but `main.npdm` requires **`bt` / `btm:u`** (Bluetooth / Poké Ball Plus) permissions; crashes on *Pokémon Sword* and *FireRed*. |
 | **New Super Mario Bros. U Deluxe** | SW1 · NSZ (LayeredFS) | Not working yet (donor-limited) | 0.0.24 | Extracts cleanly with `.nsz` update `v1.0.2`, but is a 32-bit Switch 1 game (`kind=4`) and requires a **32-bit** Switch 1 donor (e.g., *Mario Kart 8 Deluxe*). |
+| **The Legend of Zelda: Echoes of Wisdom** | SW1 · NSP (LayeredFS) | Not working yet | 0.0.25 | Extracts cleanly (`SysRes 0 MB`, both `v1.0.0` base and `v1.1.0` update), but crashes on *Pokémon Sword*, *Pokémon Legends: Arceus*, *Pokémon FireRed*, *Scott Pilgrim*, and *Drift Legends 2* (requests `ngc:u` / large RomFS table). |
