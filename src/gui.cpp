@@ -83,8 +83,17 @@ std::string Menu::fit(std::string s,int width,int size){
     return s+"…";
 }
 void Menu::save(){auto cfg=Flow::ReadSettings(Flow::kMenuCfg);cfg["games"]=folder;Flow::WriteSettings(Flow::kMenuCfg,cfg);}
-void Menu::scan(){games=Flow::ScanGames(folder);selected=std::min(selected,std::max(0,int(games.size())-1));icons.clear();}
-void Menu::start(){auto cfg=Flow::ReadSettings(Flow::kMenuCfg);automatic_updates=cfg["check_updates"]!="0";startup_check_pending=automatic_updates;english=cfg["language"]=="en";beta_updates=cfg["update_channel"]=="beta";if(cfg.count("games")&&Flow::IsFolder(cfg["games"]))folder=cfg["games"];scan();}
+void Menu::scan(){
+    games=Flow::ScanGames(folder);
+    if(library_filter==1){
+        games.erase(std::remove_if(games.begin(),games.end(),[](const Flow::Game& g){return g.path.empty();}),games.end());
+    }else if(library_filter==2){
+        games.erase(std::remove_if(games.begin(),games.end(),[](const Flow::Game& g){return g.format=="nup"||!sw1_extracted(g);}),games.end());
+    }
+    selected=std::min(selected,std::max(0,int(games.size())-1));
+    icons.clear();
+}
+void Menu::start(){auto cfg=Flow::ReadSettings(Flow::kMenuCfg);automatic_updates=cfg["check_updates"]!="0";startup_check_pending=automatic_updates;english=cfg["language"]=="en";beta_updates=cfg["update_channel"]=="beta";library_filter=cfg["library_filter"]=="folder"?1:cfg["library_filter"]=="extracted"?2:0;if(cfg.count("games")&&Flow::IsFolder(cfg["games"]))folder=cfg["games"];scan();}
 void Menu::folders(){dirs=Flow::ListFolders(picker);dirs.erase(std::remove_if(dirs.begin(),dirs.end(),[](const std::string& s){auto tail=s.size()>=4?s.substr(s.size()-4):"";std::transform(tail.begin(),tail.end(),tail.begin(),[](unsigned char c){return std::tolower(c);});return tail==".nup"||tail==".nsp"||tail==".nsz"||tail==".xci";}),dirs.end());folder_cursor=0;}
 std::vector<std::string> Menu::message_lines(){
     std::vector<std::string> lines;std::istringstream input(detail);std::string paragraph;
@@ -158,8 +167,8 @@ Request Menu::update(Keys k){
     if(working){if(k.b)cancel=true;return {};}
     if(screen==Screen::Settings){
         if(k.b){screen=Screen::Library;return {};}
-        if(k.up)settings_cursor=(settings_cursor+2)%3;
-        if(k.down)settings_cursor=(settings_cursor+1)%3;
+        if(k.up)settings_cursor=(settings_cursor+3)%4;
+        if(k.down)settings_cursor=(settings_cursor+1)%4;
         if(k.a||k.left||k.right){
             auto cfg=Flow::ReadSettings(Flow::kMenuCfg);
             if(settings_cursor==0){
@@ -170,9 +179,14 @@ Request Menu::update(Keys k){
                 cfg["language"]=english?"pt":"en";
                 if(Flow::WriteSettings(Flow::kMenuCfg,cfg))english=!english;
                 else report(tr("Não foi possível salvar","Could not save"),tr("A preferência anterior foi mantida.","The previous preference was kept."));
-            }else{
+            }else if(settings_cursor==2){
                 cfg["update_channel"]=beta_updates?"stable":"beta";
                 if(Flow::WriteSettings(Flow::kMenuCfg,cfg))beta_updates=!beta_updates;
+                else report(tr("Não foi possível salvar","Could not save"),tr("A preferência anterior foi mantida.","The previous preference was kept."));
+            }else{
+                const int next=(library_filter+(k.left?2:1))%3;
+                cfg["library_filter"]=next==1?"folder":next==2?"extracted":"all";
+                if(Flow::WriteSettings(Flow::kMenuCfg,cfg)){library_filter=next;scan();}
                 else report(tr("Não foi possível salvar","Could not save"),tr("A preferência anterior foi mantida.","The previous preference was kept."));
             }
         }
@@ -321,6 +335,13 @@ Request Menu::update(Keys k){
     if(k.plus)return {Action::Exit,{}};
     if(k.r){update_notice.clear();return {Action::CheckUpdate,{},{}};}
     if(k.l){settings_cursor=0;screen=Screen::Settings;return {};}
+    if(k.zr){
+        library_filter=(library_filter+1)%3;
+        auto cfg=Flow::ReadSettings(Flow::kMenuCfg);
+        cfg["library_filter"]=library_filter==1?"folder":library_filter==2?"extracted":"all";
+        Flow::WriteSettings(Flow::kMenuCfg,cfg);
+        scan();return {};
+    }
     if(k.minus){picker=Flow::IsFolder(folder)?folder:"/";folders();screen=Screen::Picker;return {};}
     if(k.x){scan();return {};}
     if(games.empty())return {};
@@ -348,7 +369,10 @@ void Menu::draw(Canvas& c){
     text(c,116,53,"N Launcher",29);text(c,116,80,tr("Sua biblioteca, direto no console.","Your library, right on the console."),16,muted);
     c.FillRoundRect(1040,31,202,34,17,panel);text(c,1058,54,"SWITCH 2  /  " NX2LINK_VERSION,14,accent);
     c.FillRect(115,101,1128,1,line);
-    text(c,116,139,tr("BIBLIOTECA","LIBRARY"),13,accent);text(c,875,139,tr("L  Ajustes","L  Settings"),14,muted);
+    const char* filter_label=library_filter==1?tr("Pasta atual","Current folder"):library_filter==2?tr("Extraídos","Extracted"):tr("Todos","All");
+    text(c,116,139,tr("BIBLIOTECA","LIBRARY"),13,accent);
+    text(c,620,139,std::string(tr("ZR  Filtro: ","ZR  Filter: "))+filter_label,14,library_filter?accent:muted);
+    text(c,875,139,tr("L  Ajustes","L  Settings"),14,muted);
     text(c,1050,139,std::to_string(games.size())+tr(" jogos encontrados"," games found"),14,muted);
     if(games.empty()){
         text(c,155,260,tr("Sua biblioteca começa aqui","Your library starts here"),36);
@@ -394,18 +418,20 @@ void Menu::draw(Canvas& c){
             const char* s_labels[]={
                 tr("Verificar atualizações ao abrir","Check for updates on startup"),
                 tr("Idioma / Language","Language / Idioma"),
-                tr("Canal de atualização","Update channel")
+                tr("Canal de atualização","Update channel"),
+                tr("Filtro da biblioteca","Library filter")
             };
             const char* s_values[]={
                 automatic_updates?tr("Ativada","Enabled"):tr("Desativada","Disabled"),
                 english?"English":"Português",
-                beta_updates?tr("Testes (Beta)","Test (Beta)"):tr("Estável","Stable")
+                beta_updates?tr("Testes (Beta)","Test (Beta)"):tr("Estável","Stable"),
+                filter_label
             };
-            for(int i=0;i<3;++i){
-                int y=214+i*64;
-                c.FillRoundRect(265,y,750,54,10,settings_cursor==i?MakeColor(36,72,69):bg);
-                text(c,283,y+35,s_labels[i],21,settings_cursor==i?accent:white);
-                text(c,815,y+35,s_values[i],18,accent);
+            for(int i=0;i<4;++i){
+                int y=208+i*58;
+                c.FillRoundRect(265,y,750,48,10,settings_cursor==i?MakeColor(36,72,69):bg);
+                text(c,283,y+31,s_labels[i],20,settings_cursor==i?accent:white);
+                text(c,805,y+31,s_values[i],18,accent);
             }
             const char* s_help=settings_cursor==0
                 ?tr("Ao abrir o N Launcher, consulta se existe uma nova versão. Você confirma antes de baixar e instalar. A opção R continua disponível.",
@@ -413,9 +439,12 @@ void Menu::draw(Canvas& c){
                 :settings_cursor==1
                 ?tr("Altera o idioma da interface do N Launcher entre Português e English. A preferência é salva automaticamente.",
                     "Switches the N Launcher interface language between Português and English. Your choice is saved automatically.")
-                :tr("Estável instala apenas releases públicas. Testes (Beta) permite baixar builds de teste (beta-latest) direto pelo R sem afetar usuários estáveis.",
-                    "Stable installs public releases only. Test (Beta) lets you install rolling test builds (beta-latest) via R without affecting stable users.");
-            int y=424;for(const auto& row:WrapLines(font,s_help,18,720)){text(c,273,y,row,18,muted);y+=28;}
+                :settings_cursor==2
+                ?tr("Estável instala apenas releases públicas. Testes (Beta) permite baixar builds de teste (beta-latest) direto pelo R sem afetar usuários estáveis.",
+                    "Stable installs public releases only. Test (Beta) lets you install rolling test builds (beta-latest) via R without affecting stable users.")
+                :tr("Escolhe o que exibir na biblioteca: Todos, apenas os arquivos da Pasta atual, ou apenas jogos Switch 1 Extraídos (atalho: ZR na biblioteca).",
+                    "Choose what to show in the library: All, only files in the Current folder, or only Extracted Switch 1 games (shortcut: ZR in library).");
+            int y=456;for(const auto& row:WrapLines(font,s_help,18,720)){text(c,273,y,row,18,muted);y+=28;}
             text(c,273,574,tr("A / Esq / Dir  Alterar   ·   B  Voltar","A / Left / Right  Change   ·   B  Back"),18,accent);
         }else if(screen==Screen::Picker){
             text(c,270,171,tr("Onde estão seus jogos?","Where are your games?"),28);text(c,270,207,fit(picker,730,16),16,accent);

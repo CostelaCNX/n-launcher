@@ -40,8 +40,11 @@ int main(int argc,char** argv){
     keys={};keys.l=true;englishMenu.update(keys);keys={};keys.down=true;englishMenu.update(keys);keys={};keys.down=true;englishMenu.update(keys);keys={};keys.a=true;englishMenu.update(keys);assert(englishMenu.beta_channel());keys={};keys.b=true;englishMenu.update(keys);
     assert(Flow::ReadSettings(Flow::kMenuCfg)["update_channel"]=="beta");
     nlauncher::Menu betaMenu;betaMenu.start();assert(betaMenu.beta_channel());
-    keys={};keys.l=true;betaMenu.update(keys);keys={};keys.up=true;betaMenu.update(keys);keys={};keys.left=true;betaMenu.update(keys);assert(!betaMenu.beta_channel());keys={};keys.b=true;betaMenu.update(keys);
+    keys={};keys.l=true;betaMenu.update(keys);keys={};keys.down=true;betaMenu.update(keys);keys={};keys.down=true;betaMenu.update(keys);keys={};keys.left=true;betaMenu.update(keys);assert(!betaMenu.beta_channel());keys={};keys.b=true;betaMenu.update(keys);
     assert(Flow::ReadSettings(Flow::kMenuCfg)["update_channel"]=="stable");
+    keys={};keys.zr=true;betaMenu.update(keys);assert(Flow::ReadSettings(Flow::kMenuCfg)["library_filter"]=="folder");
+    keys={};keys.zr=true;betaMenu.update(keys);assert(Flow::ReadSettings(Flow::kMenuCfg)["library_filter"]=="extracted");
+    keys={};keys.zr=true;betaMenu.update(keys);assert(Flow::ReadSettings(Flow::kMenuCfg)["library_filter"]=="all");
     enabled.report("Auto","",true);enabled.finish_auto_check(false);assert(enabled.in_library()&&!enabled.busy());
     std::cout<<"PASS: six synthetic titles, split metadata, accents, actions, busy cancellation, profile persistence, startup-check policy, language toggle, preferences and update confirmation\n";
 }

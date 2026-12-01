@@ -6,7 +6,7 @@
 #include <map>
 
 namespace nlauncher {
-struct Keys {bool a{},b{},x{},y{},plus{},minus{},l{},r{},up{},down{},left{},right{};};
+struct Keys {bool a{},b{},x{},y{},plus{},minus{},l{},r{},zr{},up{},down{},left{},right{};};
 enum class Action {None, Launch, LaunchSw1, ListDonors, Inspect, Prepare, Probe, Logs, CheckUpdate, InstallUpdate, Restart, Exit};
 struct DonorEntry {std::uint64_t id{};std::string name;};
 struct Request {Action action{};std::string path;std::string id;std::string title;nx2link::MemoryProfile memory{};std::string update_path{};};
@@ -44,7 +44,7 @@ private:
     std::string folder{Flow::kDefaultGames},picker{ "/" },title,detail;
     std::vector<std::string> dirs;
     enum class Screen {Library,Picker,Options,Message,Memory,Donor,DeleteConfirm,UpdatePicker,Update,Restart,Settings} screen{Screen::Library};
-    int selected{},cursor{},folder_cursor{},memory_cursor{},settings_cursor{},donor_cursor{},upd_cursor{},delete_cursor{};
+    int selected{},cursor{},folder_cursor{},memory_cursor{},settings_cursor{},donor_cursor{},upd_cursor{},delete_cursor{},library_filter{};
     std::string upd_picker{"/"};
     std::vector<std::string> upd_entries;
     std::vector<DonorEntry> donors;
