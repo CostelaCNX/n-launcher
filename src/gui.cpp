@@ -239,7 +239,7 @@ Request Menu::update(Keys k){
     if(screen==Screen::DeleteConfirm){
         if(k.b){screen=Screen::Options;return {};}
         const auto& g=games[selected];
-        const bool has_orig=!g.path.empty(),has_prep=sw1_extracted(g);
+        const bool has_orig=!g.path.empty(),has_prep=g.format!="nup"&&sw1_extracted(g);
         std::vector<int> modes;
         if(has_orig&&has_prep)modes.push_back(0); // delete original only
         if(has_prep)modes.push_back(1);           // delete extracted game/ only
@@ -328,6 +328,10 @@ Request Menu::update(Keys k){
                 screen=Screen::Library;return {};
             }
             if(cursor==0){open_memory();return {};}
+            if(cursor==5){
+                if(!g.path.empty()){delete_cursor=0;screen=Screen::DeleteConfirm;return {};}
+                return {};
+            }
             screen=Screen::Library;return request(cursor==1?Action::Prepare:cursor==2?Action::Inspect:cursor==3?Action::Probe:cursor==4?Action::Logs:Action::None);
         }
         return {};
@@ -481,7 +485,7 @@ void Menu::draw(Canvas& c){
                 row_str[2]=tr("Conferir integridade do índice","Inspect index integrity");
                 row_str[3]=tr("Testar carregador da sessão","Test session loader");
                 row_str[4]=tr("Ver registros da última operação","View last operation logs");
-                row_str[5]=tr("Voltar à biblioteca","Back to library");
+                row_str[5]=tr("Excluir arquivo (.nup)…","Delete file (.nup)…");
             }
             for(int i=0;i<6;++i){int y=230+i*49;c.FillRoundRect(265,y,750,42,10,cursor==i?MakeColor(36,72,69):bg);text(c,284,y+29,fit(row_str[i],710,19),19,cursor==i?accent:white);}
             text(c,272,564,tr("A  Selecionar   ·   B  Voltar","A  Select   ·   B  Back"),18,muted);
@@ -498,7 +502,8 @@ void Menu::draw(Canvas& c){
             text(c,273,574,tr("A  Selecionar/Abrir  ·  X  Automático  ·  B  Voltar","A  Select/Open  ·  X  Automatic  ·  B  Back"),17,accent);
         }else if(screen==Screen::DeleteConfirm){
             const auto& g=games[selected];
-            const bool has_orig=!g.path.empty(),has_prep=sw1_extracted(g);
+            const bool is_nup=g.format=="nup";
+            const bool has_orig=!g.path.empty(),has_prep=!is_nup&&sw1_extracted(g);
             std::vector<std::pair<std::string,std::string>> opts;
             if(has_orig&&has_prep)opts.push_back({tr("Excluir arquivo original (.nsp/.xci/.nsz)","Delete original file (.nsp/.xci/.nsz)"),
                                                   tr("Mantém a preparação extraída pronta para jogar.","Keeps the extracted game ready to play.")});
@@ -506,7 +511,8 @@ void Menu::draw(Canvas& c){
                                         has_orig?tr("Libera espaço e mantém o arquivo original.","Frees space and keeps the original file.")
                                                 :tr("Remove o jogo da biblioteca.","Removes the game from the library.")});
             if(has_orig)opts.push_back({has_prep?tr("Excluir original + preparação","Delete original + preparation")
-                                                :tr("Excluir arquivo original (.nsp/.xci/.nsz)","Delete original file (.nsp/.xci/.nsz)"),
+                                                :(is_nup?tr("Excluir arquivo (.nup)","Delete file (.nup)")
+                                                        :tr("Excluir arquivo original (.nsp/.xci/.nsz)","Delete original file (.nsp/.xci/.nsz)")),
                                         tr("Remove o jogo da biblioteca para liberar espaço.","Removes the game from the library to free space.")});
             text(c,270,175,tr("Excluir arquivos do jogo","Delete game files"),28);
             text(c,270,210,fit(g.title,730,18),18,accent);
@@ -516,7 +522,8 @@ void Menu::draw(Canvas& c){
                 text(c,284,y+28,fit(opts[i].first,710,19),19,delete_cursor==i?MakeColor(255,171,123):white);
                 text(c,284,y+50,fit(opts[i].second,710,15),15,muted);
             }
-            text(c,273,490,tr("Os seus saves (lfs-save) são sempre preservados.","Your saves (lfs-save) are always preserved."),17,muted);
+            text(c,273,490,is_nup?tr("Os seus saves (save/) são sempre preservados.","Your saves (save/) are always preserved.")
+                                 :tr("Os seus saves (lfs-save) são sempre preservados.","Your saves (lfs-save) are always preserved."),17,muted);
             text(c,273,574,tr("A  Confirmar exclusão   ·   B  Cancelar","A  Confirm delete   ·   B  Cancel"),18,MakeColor(255,171,123));
         }else if(screen==Screen::Donor){
             text(c,270,170,tr("Título doador (Switch 1)","Donor title (Switch 1)"),26);
