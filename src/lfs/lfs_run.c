@@ -202,6 +202,12 @@ static int flow_put_back(void) {
     char at[256], from[300], to[300];
     snprintf(at, sizeof at, CONTENTS "/%016llx", (unsigned long long)s.folder);
     int bad = 0;
+    if (!is_dir(at) && !exists(at)) {
+        say("%s: nothing of it is in the place of %016llx (put back already): its saves and everything else left as they are\n",
+            s.home, (unsigned long long)s.folder);
+        remove(FLOW_STATE);
+        return 0;
+    }
     snprintf(from, sizeof from, "%s/exefs", at);
     stand_in_out(from, s.home);  // (what the start added to the game's code, out first: the name filter's sdk, the srs mark)
     snprintf(to, sizeof to, "%s/exefs", s.home), move_back(from, to, &bad);
@@ -224,7 +230,8 @@ static int flow_put_back(void) {
         }
     }
     say("%s: its code and files %s from the place of %016llx\n", s.home, bad ? "NOT all moved back" : "moved back", (unsigned long long)s.folder);
-    if (s.saves && swap_out_dir(s.donor, s.slot, SAVES_ROOT) < 0) bad = 1;
+    if (s.saves && !bad && swap_out_dir(s.donor, s.slot, SAVES_ROOT) < 0) bad = 1;
+    if (s.saves && bad) say("saves: left as they are, until the code and files are back\n");
     if (!bad) remove(FLOW_STATE);
     return bad ? -1 : 0;
 }

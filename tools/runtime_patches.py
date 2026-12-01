@@ -183,6 +183,83 @@ static u32 get_entry_type_watched(void *out, const char *path) {
             nx2_crash("the game called a function that none of its modules has (the log's last \\"[load]\\" line names it)");
             nx2_exit();
         }''')
+    # PR #70 (nx2-flow 0.4.1 / loader 0.1.9): report live kernel free memory after the game's first SetHeapSize
+    # so games managing their own memory during play stop over-allocating MapPhysicalMemory.
+    patch('svc.c',
+'''static u8 *heap_base;
+static u64 heap_max, heap_now;
+void nx2_heap_set(void *base, u64 size) { heap_base = base, heap_max = size; }
+// A Switch 2 game's (main.c): no block is set aside. The kernel's heap is the host's part alone, `host` bytes from `base`, and the
+// game's SetHeapSize makes it larger by what the game asks: the game's heap is what comes after the host's part. `most` is what
+// the game is told it has, and the most it may ask as a heap.
+static u64 live_base, live_host;
+void nx2_heap_live(u64 base, u64 host, u64 most) { live_base = base, live_host = host, heap_max = most; }''',
+'''static u8 *heap_base;
+static u64 heap_max, heap_now;
+static u32 heap_size_called;
+void nx2_heap_set(void *base, u64 size) {
+    heap_base = base, heap_max = size;
+    __atomic_store_n(&heap_size_called, 0, __ATOMIC_RELEASE);
+}
+// A Switch 2 game's (main.c): no block is set aside. The kernel's heap is the host's part alone, `host` bytes from `base`, and the
+// game's SetHeapSize makes it larger by what the game asks: the game's heap is what comes after the host's part. `most` is what
+// the game is told it has, and the most it may ask as a heap.
+static u64 live_base, live_host;
+void nx2_heap_live(u64 base, u64 host, u64 most) {
+    live_base = base, live_host = host, heap_max = most;
+    __atomic_store_n(&heap_size_called, 0, __ATOMIC_RELEASE);
+}''')
+    patch('svc.c',
+'''        if ((type == 6 || type == 7 || type == 21 || type == 22) && heap_max) {
+            r[0] = 0, r[1] = (128ull << 20) + (type == 6 || type == 21 ? heap_max : 0);
+            return 1;
+        }''',
+'''        if ((type == 6 || type == 7 || type == 21 || type == 22) && heap_max) {
+            const u64 reported_total = (128ull << 20) + heap_max;
+            if (!__atomic_load_n(&heap_size_called, __ATOMIC_ACQUIRE)) {
+                r[0] = 0;
+                r[1] = type == 6 || type == 21 ? reported_total : (128ull << 20);
+                return 1;
+            }
+            r[0] = 0, r[1] = type == 6 || type == 21 ? reported_total : (128ull << 20);
+            if (type == 7 || type == 22) {
+                u64 total = 0, used = 0;
+                if (R_SUCCEEDED(svcGetInfo(&total, type == 7 ? 6 : 21, (Handle)r[2], 0)) &&
+                    R_SUCCEEDED(svcGetInfo(&used, type, (Handle)r[2], 0))) {
+                    const u64 free_mem = total > used ? total - used : 0;
+                    r[1] = reported_total - (free_mem < heap_max ? free_mem : heap_max);
+                }
+            }
+            return 1;
+        }''')
+    patch('svc.c',
+'''            if (!rc) heap_now = size;
+            r[0] = rc;
+            r[1] = live_base + live_host;
+            return 1;
+        }
+        if (!heap_base || size > heap_max) {
+            nx2_log("[svc] SetHeapSize %x: more than the %x set aside\\n", size, heap_max);
+            r[0] = 0x10801;  // (the kernel's "limit reached": what its SDK takes as no more memory)
+            return 1;
+        }
+        heap_now = size;
+        r[0] = 0;''',
+'''            if (!rc) heap_now = size;
+            __atomic_store_n(&heap_size_called, 1, __ATOMIC_RELEASE);
+            r[0] = rc;
+            r[1] = live_base + live_host;
+            return 1;
+        }
+        if (!heap_base || size > heap_max) {
+            nx2_log("[svc] SetHeapSize %x: more than the %x set aside\\n", size, heap_max);
+            __atomic_store_n(&heap_size_called, 1, __ATOMIC_RELEASE);
+            r[0] = 0x10801;  // (the kernel's "limit reached": what its SDK takes as no more memory)
+            return 1;
+        }
+        heap_now = size;
+        __atomic_store_n(&heap_size_called, 1, __ATOMIC_RELEASE);
+        r[0] = 0;''')
     # Both fallback and normal return paths point to our app, without changing activation.
     for p in (out/'loader/runtime').glob('*.c'):
         s=p.read_text(encoding='utf-8');s=s.replace('sdmc:/switch/nx2-flow/nx2-flow.nro','sdmc:/switch/n-launcher/n-launcher.nro').replace('sdmc:/nx2-flow/next.txt','sdmc:/switch/n-launcher/next.txt')

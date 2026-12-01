@@ -416,7 +416,7 @@ static int of_kind(int kind, u64 d, int prefer) {
         return is_compat(d) && ((lfs_self && ((lfs_self ^ d) & ~0xFFFull) == 0) || (is_32bit(d) && (lfs_aspace < 0 || ((npdm_flags(d) >> 1) & 7) == lfs_aspace)) ||
                                 (lfs_by_hand && bits_unknown(d)));
     if (kind == 2) return is_native(d);
-    if (kind == 3) return (void)prefer, is_edition(d);
+    if (kind == 3) return is_edition(d) || (!prefer && is_compat(d) && !is_32bit(d));
     return 0;
 }
 // a title's own kind, as the options show it
@@ -435,7 +435,7 @@ static const char *kind_rule(int kind) {
     return kind == 1   ? "Runs in place of a 64-bit compatibility-mode title only."
            : kind == 2 ? "Runs in place of a native title only."
            : kind == 4 ? "Runs in place of a 32-bit compatibility-mode title only (the same address space)."
-                       : "Runs in place of an enhanced edition only.";
+                       : "Runs in place of an enhanced edition, or of a 64-bit compatibility-mode title.";
 }
 // Titles never used as a donor, whatever is chosen (automatic, at random, or by hand): kept out at the user's request. Its 01
 // and 04 ids alike.
