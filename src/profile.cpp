@@ -18,12 +18,14 @@ uint32_t step_memory(uint32_t n,int dir,bool game){
     auto it=std::find(choices.begin(),choices.end(),n);size_t index=it==choices.end()?0:size_t(it-choices.begin());
     return choices[(index+choices.size()+(dir>0?1:-1))%choices.size()];
 }
-std::string launch_arguments(const std::string& loader,const std::string& input,const std::string& menu,uint32_t room){
+std::string launch_arguments(const std::string& loader,const std::string& input,const std::string& menu,uint32_t room,const std::string& lang){
     if(!valid_loader_memory(room))throw std::runtime_error("Reserva do carregador inválida");
     for(const auto* s:{&loader,&input,&menu})if(s->empty()||s->find_first_of("\"\r\n")!=std::string::npos)throw std::runtime_error("Caminho inválido para iniciar o jogo");
     std::string args="\""+loader+"\" \""+input+"\" \"menu="+menu+"\"";
     // Numeric and unquoted: the upstream early-heap parser consumes the raw argv string.
     if(room)args+=" room="+std::to_string(room);
+    if(!lang.empty()&&lang.size()<=7&&lang.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-")==std::string::npos)
+        args+=" lang="+lang;
     return args;
 }
 }

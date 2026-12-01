@@ -23,6 +23,7 @@ public:
     bool startup_updates_enabled()const{return automatic_updates;}
     bool is_english()const{return english;}
     bool beta_channel()const{return beta_updates;}
+    std::string game_language_code()const;
     const char* tr(const char* pt,const char* en)const{return english?en:pt;}
     bool begin_startup_check(Action requested,bool operation_active);
     bool in_library()const{return screen==Screen::Library;}
@@ -44,7 +45,7 @@ private:
     std::string folder{Flow::kDefaultGames},picker{ "/" },title,detail;
     std::vector<std::string> dirs;
     enum class Screen {Library,Picker,Options,Message,Memory,Donor,DeleteConfirm,UpdatePicker,Update,Restart,Settings} screen{Screen::Library};
-    int selected{},cursor{},folder_cursor{},memory_cursor{},settings_cursor{},donor_cursor{},upd_cursor{},delete_cursor{},library_filter{};
+    int selected{},cursor{},folder_cursor{},memory_cursor{},settings_cursor{},donor_cursor{},upd_cursor{},delete_cursor{},library_filter{},game_lang{};
     std::string upd_picker{"/"};
     std::vector<std::string> upd_entries;
     std::vector<DonorEntry> donors;

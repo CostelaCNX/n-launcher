@@ -17,7 +17,7 @@ def patch_runtime(out):
         p=out/'loader/runtime'/file;s=p.read_text(encoding='utf-8')
         if s.count(before)!=1:raise RuntimeError(f'Runtime patch no longer applies: {file}: {before[:70]}')
         p.write_text(s.replace(before,after),encoding='utf-8',newline='\n')
-    patch('nx2.h','#define NX2_TOOL "nx2-flow"','#define NX2_TOOL "switch/n-launcher"')
+    patch('nx2.h','#define NX2_TOOL "nx2-flow"','#define NX2_TOOL "switch/n-launcher"\nextern u64 nl_game_lang;')
     patch('game.c','#include "nx2.h"','#include "nx2.h"\nint nl_input_open(const char*);\nu64 nl_input_size(void);\nu32 nl_input_read(u64,void*,u64);\nint nl_cache_open(const u8*,u64);\nu32 nl_cache_read(u32,u64,void*,u64);')
     p=out/'loader/runtime/game.c';s=p.read_text(encoding='utf-8')
     a=s.index('    return nx2_fs_read_parts',s.index('static u32 nup_read'));b=s.index('\n}\n',a)
@@ -54,6 +54,32 @@ def patch_runtime(out):
     p.write_text(s,encoding='utf-8',newline='\n')
     # Start with 1536 MiB initial room so titles with >1 GiB static .bss work on Automatic; unused room is returned to the kernel.
     patch('main.c','            u64 room = 1024;','            u64 room = 1536;')
+    # Game language override (passed as lang=<code> from N Launcher Settings, e.g. lang=es-419 or lang=pt-BR).
+    patch('main.c','static u64 loader_room;','u64 nl_game_lang;\nstatic u64 loader_room;')
+    patch('main.c',
+'''    const char *menu = NULL;
+    for (int k = 2; k < argc; k++)
+        if (!strncmp(argv[k], "menu=", 5)) menu = argv[k] + 5;''',
+'''    const char *menu = NULL;
+    for (int k = 2; k < argc; k++) {
+        if (!strncmp(argv[k], "menu=", 5)) menu = argv[k] + 5;
+        else if (!strncmp(argv[k], "lang=", 5)) {
+            const char *ls = argv[k] + 5;
+            u64 v = 0;
+            for (u32 b = 0; b < 7 && ls[b]; b++) v |= ((u64)(u8)ls[b]) << (b * 8);
+            nl_game_lang = v;
+        }
+    }''')
+    patch('main.c',
+'''    nx2_log_start();
+    if (room_back)''',
+'''    nx2_log_start();
+    if (nl_game_lang) {
+        char ls[9] = {0};
+        for (u32 b = 0; b < 8; b++) ls[b] = (char)(nl_game_lang >> (b * 8));
+        nx2_log("[lang] game language override: %s\\n", ls);
+    }
+    if (room_back)''')
     # Fix for Red Dead Redemption (Switch 2 Edition) nn::fs::GetEntryType aborts:
     # 1) Tracks active MountSaveData/Unmount and temporarily remounts if GetEntryType queries the save prefix while unmounted (0x35f202).
     # 2) Sanitizes backslashes ('\\') and returns PathNotFound (0x202) for paths with illegal characters after mount: (e.g. second ':', 0x2ee802).
@@ -146,6 +172,19 @@ static u32 get_entry_type_watched(void *out, const char *path) {
     }
     return real_get_entry_type(out, use);
 }
+static u64 (*real_get_desired_lang)(void);
+static u64 get_desired_lang_watched(void) {
+    if (nl_game_lang) {
+        static u32 logged;
+        if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED)) {
+            char ls[9] = {0};
+            for (u32 b = 0; b < 8; b++) ls[b] = (char)(nl_game_lang >> (b * 8));
+            nx2_log("[lang] nn::oe::GetDesiredLanguage -> %s\\n", ls);
+        }
+        return nl_game_lang;
+    }
+    return real_get_desired_lang ? real_get_desired_lang() : 0;
+}
 #endif''')
     patch('gl2.c',
 '''        if (!strcmp(name, "_ZN2nn2fs15GetSaveDataSizeEPlS1_RKNS_7account3UidE")) {
@@ -167,6 +206,10 @@ static u32 get_entry_type_watched(void *out, const char *path) {
         if (!strcmp(name, "_ZN2nn2fs12GetEntryTypeEPNS0_18DirectoryEntryTypeEPKc")) {
             real_get_entry_type = (u32 (*)(void *, const char *))nx2_symbol(name);
             if (real_get_entry_type) return get_entry_type_watched;
+        }
+        if (!strcmp(name, "_ZN2nn2oe18GetDesiredLanguageEv")) {
+            real_get_desired_lang = (u64 (*)(void))nx2_symbol(name);
+            if (real_get_desired_lang) return get_desired_lang_watched;
         }''')
     # Include caller location when logging an unresolved PLT call.
     patch('loader.c',
@@ -260,6 +303,29 @@ void nx2_heap_live(u64 base, u64 host, u64 most) {
         heap_now = size;
         __atomic_store_n(&heap_size_called, 1, __ATOMIC_RELEASE);
         r[0] = 0;''')
+    # Game language override on IPC replies: set::GetLanguageCode (cmd 0) and appletOE IApplicationFunctions::GetDesiredLanguage (cmd 21).
+    patch('svc.c',
+'''    const u8 *a = q ? payload(m, "SFCO") : NULL;
+    u32 result = a ? rd32(a + 8) : (!q && type >= 16 ? short_result(m) : 0), got = rc ? 0 : answer_handle(m);''',
+'''    const u8 *a = q ? payload(m, "SFCO") : NULL;
+    u32 result = a ? rd32(a + 8) : (!q && type >= 16 ? short_result(m) : 0), got = rc ? 0 : answer_handle(m);
+    if (nl_game_lang && !rc && a && !result) {
+        const int is_set_lang = cmd == 0 && who[0] == 's' && who[1] == 'e' && who[2] == 't' && (who[3] == 0 || who[3] == '.');
+        int is_oe_lang = 0;
+#ifdef __SWITCH2__
+        if (is_applet && cmd == 21) {
+            const u32 af = nx2_preselected_app_funcs();
+            if ((applet_funcs && applet_asked == applet_funcs) || (af && applet_asked == af)) is_oe_lang = 1;
+        }
+#endif
+        if (is_set_lang || is_oe_lang) {
+            u8 *out_lang = (u8 *)a + 16;
+            for (u32 k = 0; k < 8; k++) out_lang[k] = (u8)(nl_game_lang >> (k * 8));
+            static u32 ipc_lang_logged;
+            if (!__atomic_exchange_n(&ipc_lang_logged, 1, __ATOMIC_RELAXED))
+                nx2_log("[lang] IPC %s cmd %u -> language override applied\\n", who, (u64)cmd);
+        }
+    }''')
     # Both fallback and normal return paths point to our app, without changing activation.
     for p in (out/'loader/runtime').glob('*.c'):
         s=p.read_text(encoding='utf-8');s=s.replace('sdmc:/switch/nx2-flow/nx2-flow.nro','sdmc:/switch/n-launcher/n-launcher.nro').replace('sdmc:/nx2-flow/next.txt','sdmc:/switch/n-launcher/next.txt')
