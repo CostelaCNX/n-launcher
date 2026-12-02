@@ -488,12 +488,17 @@ static const char *kind_rule(int kind) {
                                         : "Runs in place of a 32-bit compatibility-mode title only (the same address space).")
                        : "Runs in place of an enhanced edition, or of a 64-bit compatibility-mode title.";
 }
-// Titles never used as a donor, whatever is chosen (automatic, at random, or by hand): exploit entrypoint titles
-// (SmileBASIC 4, Seedsow Lullaby Demo, Seedsow Lullaby Full Game) whose saves must never be touched.
+// Titles never used as a donor, whatever is chosen (automatic, at random, or by hand): exploit entrypoints
+// (Civilization VII, SmileBASIC 4 full/demo, Seedsow Lullaby demo/full) and non-donor utility/S2E titles.
 static const u64 never_donors[] = {
-    0x0100c3601518c000ull, // SmileBASIC 4
+    0x0100c3601518c000ull, // Civilization VII
+    0x0100c9100b06a000ull, // SmileBASIC 4
+    0x0100b4b00f9f6000ull, // SmileBASIC 4 (Demo)
     0x010042d022aea000ull, // Seedsow Lullaby Demo
-    0x0100ee5021c9e000ull, // Seedsow Lullaby Full Game
+    0x010042d022ae8000ull, // Seedsow Lullaby (alt)
+    0x0100ee5021c9e000ull, // Seedsow Lullaby (Full)
+    0x0100f43008c44000ull, // Pokemon Legends: Z-A (Switch 2 Edition uses distinct 0400ca40208c8000 program id)
+    0x010015f008c54000ull, // Pokemon HOME (cloud-only utility app, not a usable game donor)
 };
 static int never_donor(u64 d) {
     for (size_t k = 0; k < sizeof never_donors / sizeof *never_donors; k++)
