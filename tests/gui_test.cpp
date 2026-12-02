@@ -45,9 +45,11 @@ int main(int argc,char** argv){
     keys={};keys.zr=true;betaMenu.update(keys);assert(Flow::ReadSettings(Flow::kMenuCfg)["library_filter"]=="folder");
     keys={};keys.zr=true;betaMenu.update(keys);assert(Flow::ReadSettings(Flow::kMenuCfg)["library_filter"]=="extracted");
     keys={};keys.zr=true;betaMenu.update(keys);assert(Flow::ReadSettings(Flow::kMenuCfg)["library_filter"]=="all");
-    keys={};keys.l=true;betaMenu.update(keys);keys={};keys.up=true;betaMenu.update(keys);keys={};keys.right=true;betaMenu.update(keys);keys={};keys.right=true;betaMenu.update(keys);assert(betaMenu.game_language_code()=="es-419");keys={};keys.b=true;betaMenu.update(keys);
+    keys={};keys.l=true;betaMenu.update(keys);keys={};keys.up=true;betaMenu.update(keys);keys={};keys.up=true;betaMenu.update(keys);keys={};keys.right=true;betaMenu.update(keys);keys={};keys.right=true;betaMenu.update(keys);assert(betaMenu.game_language_code()=="es-419");keys={};keys.b=true;betaMenu.update(keys);
     assert(Flow::ReadSettings(Flow::kMenuCfg)["game_language"]=="es-419");
-    nlauncher::Menu langReload;langReload.start();assert(langReload.game_language_code()=="es-419");
+    nlauncher::Menu langReload;langReload.start();assert(langReload.game_language_code()=="es-419");assert(!langReload.allow_exploit_manual());
+    keys={};keys.l=true;langReload.update(keys);keys={};keys.up=true;langReload.update(keys);keys={};keys.a=true;langReload.update(keys);assert(langReload.allow_exploit_manual());assert(Flow::ReadSettings(Flow::kMenuCfg)["allow_exploit_donors"]=="1");keys={};keys.b=true;langReload.update(keys);
+    keys={};keys.l=true;langReload.update(keys);keys={};keys.up=true;langReload.update(keys);keys={};keys.a=true;langReload.update(keys);assert(!langReload.allow_exploit_manual());assert(Flow::ReadSettings(Flow::kMenuCfg)["allow_exploit_donors"]=="0");keys={};keys.b=true;langReload.update(keys);
     enabled.report("Auto","",true);enabled.finish_auto_check(false);assert(enabled.in_library()&&!enabled.busy());
     std::cout<<"PASS: six synthetic titles, split metadata, accents, actions, busy cancellation, profile persistence, startup-check policy, language toggle, preferences and update confirmation\n";
 }
