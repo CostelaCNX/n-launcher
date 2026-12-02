@@ -23,7 +23,7 @@ Validation results apply to the specific titles, host/donor titles, and versions
 
 ## Switch 1 (NSP / XCI / NSZ — Experimental LayeredFS)
 
-Requires **kaiHEN `20261128.1` or newer** (LayeredFS enabled), `/switch/prod.keys`, and a compatible Switch 1 donor title.
+Requires **kaiHEN `20261201.1` or newer** (recommended for `romfs.replace`, `main.npdm` overrides, `standin.nso`, and direct SD card saves; `20261128.1` minimum), `/switch/prod.keys`, and a compatible Switch 1 donor title.
 
 > [!IMPORTANT]
 > **Always reopen N Launcher after closing a Switch 1 (LayeredFS) game** before launching the donor host title directly from HOME, so N Launcher restores the donor's original files and original save data.
@@ -35,7 +35,7 @@ Requires **kaiHEN `20261128.1` or newer** (LayeredFS enabled), `/switch/prod.key
 | **Super Mario Party** | SW1 · NSP (LayeredFS) | Working | 0.0.23 | Validated on console using **Pokémon Sword** as donor host (`SysRes 0 MB`). |
 | **Scott Pilgrim EX** | SW1 · NSZ (LayeredFS) | Working | 0.0.24 | Streaming `.nsz` decompression validated on console using **Pokémon Legends: Arceus** as donor host. |
 | **Pokémon Scarlet (Switch 1)** | SW1 · NSP (LayeredFS) | Working | 0.0.24 | Validated on console using **Pokémon Legends: Arceus** or **Pokémon Brilliant Diamond** as donor host (`SysRes 16 MB`). |
-| **Pokémon Brilliant Diamond** | SW1 · NSP (LayeredFS) | Not working yet | 0.0.23 | Extracts cleanly (`SysRes 16 MB`), but crashes on *Pokémon Sword*, *Pokémon Legends: Arceus*, and *Pokémon: Let's Go, Pikachu!*. |
+| **Pokémon Brilliant Diamond** | SW1 · NSP (LayeredFS) | Working | 0.0.29 | Validated on console with **kaiHEN `20261201.1`** using **Pokémon Legends: Arceus** as donor host (`romfs.replace` + `standin.nso`; direct SD card saving validated with donor save preserved intact). |
 | **Super Mario Party Jamboree** | SW1 · NSP (LayeredFS) | Not working yet | 0.0.23 | Extracts cleanly (`SysRes 16 MB`, `30 MB` save), but crashes on *Pokémon Sword*, *Pokémon Legends: Arceus*, and *Pokémon: Let's Go, Pikachu!*. |
 | **Pokémon Legends: Z-A (Switch 1)** | SW1 · NSP (LayeredFS) | Not working yet | 0.0.23 | Extracts cleanly (`SysRes 16 MB`), but crashes on *Pokémon Sword* and *Pokémon Legends: Arceus*. |
 | **1-2-Switch** | SW1 · NSP (LayeredFS) | Not working yet (donor-limited) | 0.0.23 | Extracts cleanly, but `main.npdm` requires a legacy 64-bit **`aspace=1` (36-bit / 2017)** Switch 1 donor; crashes on *Pokémon Sword* and *Let's Go, Pikachu!*. |
