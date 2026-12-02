@@ -418,6 +418,9 @@ static u64 pick(void) {
         }
         return d;
     }
+    // Always prefer donors whose main.npdm was read (required for standin.nso service list & main.npdm override),
+    // and on older kaiHEN without main.npdm override also prefer confirmed SystemResourceSize >= lfs_srs.
+    for (int npdm_only = 1; npdm_only >= 0; npdm_only--)
     for (int srs_only = (lfs_srs > 0 && !hen_serves_npdm() ? 1 : 0); srs_only >= 0; srs_only--)
     for (save_first = 1; save_first >= 0; save_first--) {
         if (G->mode == MODE_RANDOM) {
@@ -426,6 +429,7 @@ static u64 pick(void) {
             for (int pass = 0; pass < passes && !n; pass++)
                 for (int k = 0; k < lfs_n; k++)
                     if (allowed(lfs_ids[k], pass == 0) && usable(lfs_ids[k]) &&
+                        (!npdm_only || npdm_flags(lfs_ids[k]) >= 0) &&
                         (!srs_only || title_srs(lfs_ids[k]) >= (s64)lfs_srs))
                         cands[n++] = lfs_ids[k];
             if (n) {
@@ -439,12 +443,15 @@ static u64 pick(void) {
                 const int prefer = pass == 0;
                 u64 d = 0;
                 if (host && has(host) && allowed(host, prefer) && usable(host) &&
+                    (!npdm_only || npdm_flags(host) >= 0) &&
                     (!srs_only || title_srs(host) >= (s64)lfs_srs)) d = host;
                 for (int k = 0; k < lfs_n && !d; k++)
                     if (!is_self(lfs_ids[k]) && allowed(lfs_ids[k], prefer) && usable(lfs_ids[k]) &&
+                        (!npdm_only || npdm_flags(lfs_ids[k]) >= 0) &&
                         (!srs_only || title_srs(lfs_ids[k]) >= (s64)lfs_srs))
                         d = lfs_ids[k];
                 if (!d && has(G->title) && allowed(G->title, prefer) && usable(G->title) &&
+                    (!npdm_only || npdm_flags(G->title) >= 0) &&
                     (!srs_only || title_srs(G->title) >= (s64)lfs_srs)) d = G->title;
                 if (d) {
                     save_first = 0;
