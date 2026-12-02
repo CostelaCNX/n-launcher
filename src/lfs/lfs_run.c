@@ -295,6 +295,135 @@ int lfs_put_back(char *msg, size_t size) {
     return 0;
 }
 
+// ---------------------------------------------------------------- a game left in a title's place, with no record of it
+// (found by a start: move_in. Its state file was lost, or another program put it there. It can be put back all the same: into
+// its own folder when that can be told, else into one the user chooses)
+static u64 left_folder;      // (the title's folder in kaiHEN's where the last start found one; 0 none)
+static char move_why[300];   // (why the last start couldn't put its game in place, for its message)
+
+static void left_at(char *at, size_t size) { snprintf(at, size, CONTENTS "/%016llx", (unsigned long long)left_folder); }
+// the parts of a game a folder holds: 1 exefs, 2 exefs.nsp, 4 romfs.bin, 8 romfs
+static int parts_of(const char *dir) {
+    char p[400];
+    int m = 0;
+    snprintf(p, sizeof p, "%s/exefs", dir), m |= is_dir(p) ? 1 : 0;
+    snprintf(p, sizeof p, "%s/exefs.nsp", dir), m |= exists(p) ? 2 : 0;
+    snprintf(p, sizeof p, "%s/romfs.bin", dir), m |= exists(p) ? 4 : 0;
+    snprintf(p, sizeof p, "%s/romfs", dir), m |= is_dir(p) ? 8 : 0;
+    return m;
+}
+// the program id a main.npdm is of (its ACI0's); 0 when it can't be read
+static u64 npdm_id_of(const char *path) {
+    static u8 d[0x4000];
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    const size_t n = fread(d, 1, sizeof d, f);
+    fclose(f);
+    u32 aci = 0;
+    u64 id = 0;
+    if (n < 0x80 || memcmp(d, "META", 4)) return 0;
+    memcpy(&aci, d + 0x70, 4);
+    if ((size_t)aci + 0x18 > n || memcmp(d + aci, "ACI0", 4)) return 0;
+    memcpy(&id, d + aci + 0x10, 8);
+    return id;
+}
+
+int lfs_left(LfsLeft *out) {
+    memset(out, 0, sizeof *out);
+    if (!left_folder) return 0;
+    char at[256], p[400], line[400];
+    left_at(at, sizeof at);
+    if (!is_dir(at)) return 0;
+    out->folder = left_folder;
+    // (the nx2 fork's nx2.ini names the game's files where they are: its folder is the one its image, or its files' folder, is in)
+    snprintf(p, sizeof p, "%s/nx2.ini", at);
+    FILE *f = fopen(p, "r");
+    while (f && fgets(line, sizeof line, f)) {
+        char *v = strchr(line, '=');
+        if (!v || (strncmp(line, "image", 5) && strncmp(line, "dir", 3))) continue;
+        for (v++; *v == ' '; v++) {}
+        v[strcspn(v, "\r\n")] = 0;
+        char *cut = strrchr(v, '/');
+        if (!cut || out->home[0]) continue;
+        *cut = 0;
+        if (is_dir(v)) snprintf(out->home, sizeof out->home, "%s", v);
+    }
+    if (f) fclose(f);
+    // (the game's own main.npdm: set aside as main.npdm.game.nx2 when the title's was put in, else the one there)
+    snprintf(p, sizeof p, "%s/exefs/main.npdm.game.nx2", at);
+    out->title = npdm_id_of(p);
+    snprintf(line, sizeof line, "%s/exefs/main.npdm.nx2", at);
+    snprintf(p, sizeof p, "%s/exefs/main.npdm", at);
+    if (!out->title && !exists(line)) out->title = npdm_id_of(p);
+    return 1;
+}
+
+int lfs_left_fits(const char *home) {
+    if (!left_folder || !home || !home[0]) return 0;
+    char at[256];
+    left_at(at, sizeof at);
+    if (!is_dir(home)) return 1;  // (a folder to be made)
+    return !(parts_of(at) & parts_of(home) & 7) && !((parts_of(at) & 1) && (parts_of(home) & 2)) && !((parts_of(at) & 2) && (parts_of(home) & 1));
+}
+
+int lfs_left_back(const char *home, char *msg, size_t size) {
+    msg[0] = 0;
+    char at[256], from[400], to[400];
+    left_at(at, sizeof at);
+    if (!left_folder || !is_dir(at)) {
+        snprintf(msg, size, "Nothing is left in that title's place now.");
+        return -1;
+    }
+    if (lfs_in_place()) {
+        snprintf(msg, size, "A game is recorded as in a title's place already: open nx2-flow again (it puts that one back) and then try this.");
+        return -1;
+    }
+    if (!lfs_left_fits(home)) {
+        snprintf(msg, size, "%s has code or files of its own already: choose a folder without them, or a new one.", home);
+        return -1;
+    }
+    snprintf(to, sizeof to, "%s/x", home);
+    mkdirs_for(to);
+    mkdir(home, 0777);
+    if (!is_dir(home)) {
+        snprintf(msg, size, "The folder %s couldn't be made.", home);
+        return -1;
+    }
+    mkdir("sdmc:/nx2-flow", 0777);
+    log_file = fopen("sdmc:/nx2-flow/layered-restore.txt", "w");
+    say("a game left in the place of %016llx with no record of it: put back into %s\n", (unsigned long long)left_folder, home);
+    FlowState s;
+    memset(&s, 0, sizeof s);
+    snprintf(s.home, sizeof s.home, "%s", home);
+    s.folder = left_folder;
+    snprintf(from, sizeof from, "%s.kept", at);
+    s.kept = is_dir(from);
+    // (a romfs/ there: the game's own files when it has no image, here or in its folder; else a copy of mods a start laid over
+    // them, which is kept beside the game rather than deleted, as what it is can't be told)
+    snprintf(from, sizeof from, "%s/romfs", at);
+    if (is_dir(from)) {
+        const int image = (parts_of(at) | parts_of(home)) & 4;
+        if (!image && !(parts_of(home) & 8)) s.romfs_dir = 1;
+        else {
+            snprintf(to, sizeof to, "%s/romfs-left-in-place", home);
+            if (exists(to) || is_dir(to) || rename(from, to)) say("  %s couldn't be moved to %s: left where it is\n", from, to);
+            else say("  a romfs/ folder that was laid over the game's files: kept as %s\n", to);
+        }
+    }
+    int result = -1;
+    if (flow_state_write(&s)) say("the state file can't be written: nothing moved\n");
+    else result = flow_put_back();
+    if (log_file) fclose(log_file), log_file = NULL;
+    if (result < 0) {
+        snprintf(msg, size, "The game couldn't all be put back into %s. sdmc:/nx2-flow/layered-restore.txt says what is left.", home);
+        return -1;
+    }
+    left_folder = 0;
+    snprintf(msg, size, "The game that was in that title's place is back in %s. The title's saves were left as they are: if that game's "
+             "saves had been put in them, the title's own are copied in sdmc:/nx2/.donor-saves/%016llx.", home, (unsigned long long)s.folder);
+    return 0;
+}
+
 // ---------------------------------------------------------------- the donor
 static const LfsGame *G;
 static u64 host;
@@ -307,7 +436,7 @@ static int is_self(u64 d) { return folder_of(d) == folder_of(G->title); }
 // The game's own main.npdm (its folder's exefs/main.npdm), as nx2-layered's build reads it: its system resource size (word 0x14:
 // a title known to keep less isn't taken, unless Whole RomFS gives the game its own through the modified kaiHEN) and the
 // services its ACI uses (a title that doesn't allow one is warned of). Not known for a game whose code is an exefs.nsp.
-static u32 game_srs, game_stack;
+static u32 game_srs, game_stack, game_gpu;  // (game_gpu: its graphics memory, the header's word 0x10)
 static int game_srs_known, game_flags = -1, game_flags_low;  // (game_flags_low: only its low four bits are the game's)
 static char game_sac[1024];
 // the flags byte for the title's main.npdm made the game's: all of the game's, or its low bits with the title's high ones
@@ -317,7 +446,7 @@ static int game_flags_for(u64 donor) {
     return ((t < 0 ? 0x20 : t) & 0xF0) | (game_flags & 0x0F);
 }
 static void game_npdm(void) {
-    game_srs = 0, game_stack = 0, game_srs_known = 0, game_sac[0] = 0, game_flags = -1, game_flags_low = 0;
+    game_srs = 0, game_stack = 0, game_gpu = 0, game_srs_known = 0, game_sac[0] = 0, game_flags = -1, game_flags_low = 0;
     char p[300];
     snprintf(p, sizeof p, "%s/exefs/main.npdm", G->home);
     FILE *f = fopen(p, "rb");
@@ -332,6 +461,7 @@ static void game_npdm(void) {
             int fl = -1;
             if (sscanf(line, "srs %llu", &v) == 1) game_srs = (u32)v, game_srs_known = 1;
             else if (sscanf(line, "stack %llu", &v) == 1) game_stack = (u32)v;
+            else if (sscanf(line, "gpu %llu", &v) == 1) game_gpu = (u32)v;
             else if (sscanf(line, "flags %d", &fl) == 1 && fl >= 0 && fl < 256) game_flags = fl;
             else if (!strncmp(line, "services ", 9)) {
                 snprintf(game_sac, sizeof game_sac, "%s", line + 9);
@@ -348,7 +478,7 @@ static void game_npdm(void) {
     const size_t n = fread(d, 1, sizeof d, f);
     fclose(f);
     if (n < 0x80 || memcmp(d, "META", 4)) return;
-    memcpy(&game_srs, d + 0x14, 4), memcpy(&game_stack, d + 0x1C, 4);
+    memcpy(&game_srs, d + 0x14, 4), memcpy(&game_stack, d + 0x1C, 4), memcpy(&game_gpu, d + 0x10, 4);
     game_flags = d[0x0C];
     game_srs_known = 1;
     npdm_services(d, n);
@@ -358,6 +488,10 @@ static void game_npdm(void) {
 // The services the game uses that the title doesn't allow its process (it runs with the title's main.npdm), into out; how many.
 // 0 when either list isn't known, and for the game itself. ngc:u isn't needed with the name filter's stand-in.
 #define STANDIN_NSO "sdmc:/nx2-flow/standin.nso"  // (the service stand-in, the kaiHEN fork's standin/: standin_in, lfs_core.h)
+// The stand-in module isn't put in a 32-bit game (it is 64-bit code). For the others the game's options say (G->standin): on
+// by default for a game of the earlier console, off for a native game and an enhanced edition: a native game closed with an
+// error as it started with the module in, with the saves on the card and without (2026-12-01), and started well without it.
+static int standin_fits(int kind) { return kind != 4; }
 static int game_services_missing(u64 donor, char *out, size_t size) {
     out[0] = 0;
     if (is_self(donor) || !game_sac[0]) return 0;
@@ -368,14 +502,14 @@ static int game_services_missing(u64 donor, char *out, size_t size) {
     snprintf(ngc_sdk, sizeof ngc_sdk, "%s/ngc-sdk.nso", G->home);
     if (G->ngc && exists(ngc_sdk)) snprintf(with_ngc, sizeof with_ngc, "%s ngc:u ", allowed), allowed = with_ngc;
     static char with_standin[1400];  // (a refused service the stand-in answers: the game isn't closed for it)
-    if (G->standin && G->kind != 4 && exists(STANDIN_NSO)) allowed = standin_allowed(allowed, game_sac, with_standin, sizeof with_standin);
+    if (G->standin && standin_fits(G->kind) && exists(STANDIN_NSO)) allowed = standin_allowed(allowed, game_sac, with_standin, sizeof with_standin);
     return services_missing(game_sac, allowed, out, size);
 }
 // Whether the game's saves will be served from the card by the stand-in module (move_in decides the same): the title's save is
 // then never written, so its size doesn't matter: no title is left out for a small save, nothing is warned of, and no
 // enlarging is offered. Not for the game in its own place (no module there; nothing is warned of there either).
 static int card_saves_planned(void) {
-    return G->sdsaves && G->standin && G->kind != 4 && G->saves && G->saves[0] && exists(STANDIN_NSO) && hen_serves_npdm();
+    return G->sdsaves && G->standin && standin_fits(G->kind) && G->saves && G->saves[0] && exists(STANDIN_NSO) && hen_serves_npdm();
 }
 static int save_note;
 static void need_none_on_card(void) {
@@ -692,6 +826,7 @@ static int paths_in(const char *at, int image, int loose) {
 static int saves_on_card;  // (set by move_in: the stand-in module serves the game's saves from the card, so none are swapped)
 static int move_in(u64 folder_id, u64 donor, FlowState *s) {
     saves_on_card = 0;
+    left_folder = 0, move_why[0] = 0;
     char at[256], from[300], to[300];
     snprintf(at, sizeof at, CONTENTS "/%016llx", (unsigned long long)folder_of(folder_id));
     snprintf(from, sizeof from, "%s/exefs/main", G->home), snprintf(to, sizeof to, "%s/exefs.nsp", G->home);
@@ -700,6 +835,7 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s) {
     const int image = exists(from), loose = is_dir(to);
     if (!code || (!image && !loose)) {
         say("the game's code or files aren't in %s (exefs/main or exefs.nsp; romfs.bin or romfs/)\n", G->home);
+        snprintf(move_why, sizeof move_why, "its code or files aren't in its folder, %s (exefs/main or exefs.nsp; romfs.bin or romfs/)", G->home);
         return -1;
     }
     if (exists("sdmc:/kaihen/layeredfs/disabled")) say("NOTE: sdmc:/kaihen/layeredfs/disabled is there: kaiHEN won't serve the game\n");
@@ -715,16 +851,21 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s) {
     snprintf(game_ex, sizeof game_ex, "%s/exefs", at);
     // (a game another start put there, nx2-layered's or one whose record is lost: not the donor's own mods. Set aside as them,
     // it would be put back in the title's place, and its saves swapped over the title's, at the next put back)
+    // (a whole RomFS image with no code of a game beside it is a mod of the title's own, as kaiHEN 20261201 takes them: set
+    // aside as its mods, below)
+    const int game_code = listed_in(game_ex, "main") || listed_in(at, "exefs.nsp");
     if ((exists(at) || listed_in(CONTENTS, name)) &&
-        (listed_in(game_ex, "sdk.nx2") || listed_in(at, "romfs.bin") || listed_in(at, "romfs.whole") || listed_in(at, "romfs.layer.bin") ||
-         listed_in(at, "nx2.ini"))) {
+        (listed_in(game_ex, "sdk.nx2") || listed_in(at, "nx2.ini") ||
+         (game_code && (listed_in(at, "romfs.bin") || listed_in(at, "romfs.whole") || listed_in(at, "romfs.layer.bin"))))) {
         say("%s holds a game another start put there (nx2-layered's?): put it back from there first. Nothing moved\n", at);
+        left_folder = folder_of(folder_id);
         return -1;
     }
     if (exists(at) || listed_in(CONTENTS, name)) {  // (the donor's own mods, set aside while the game is in its place)
         snprintf(to, sizeof to, "%s.kept", at);
         if (exists(to) || rename(at, to)) {
             say("%s is there (the donor's own mods) and can't be set aside: nothing moved\n", at);
+            snprintf(move_why, sizeof move_why, "the title's own mods, %s, couldn't be set aside (is there a %s.kept already?)", at, at);
             return -1;
         }
         s->kept = 1;
@@ -733,6 +874,7 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s) {
     mkdir(at, 0777);
     if (flow_state_write(s)) {
         say("the state file can't be written: nothing moved\n");
+        snprintf(move_why, sizeof move_why, "sdmc:/nx2-flow/.layered couldn't be written (is the card full, or read-only?)");
         rmdir(at);
         if (s->kept) snprintf(to, sizeof to, "%s.kept", at), rename(to, at);
         return -1;
@@ -761,6 +903,7 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s) {
         snprintf(to, sizeof to, "%s/%s", at, parts[k]);
         if (rename(from, to)) {
             say("the game's %s not moved to %s\n", parts[k], to);
+            snprintf(move_why, sizeof move_why, "its %s couldn't be moved to %s", parts[k], at);
             flow_put_back();
             return -1;
         }
@@ -795,13 +938,14 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s) {
     // (kaiHEN 20261201: the title's main.npdm with the game's system resource size and stack, and the service stand-in; for a
     // title other than the game itself. lfs_core.h)
     if (!is_self(donor) && is_dir(ex)) {
-        if (!npdm_made(at, donor, folder_of(folder_id), game_srs, game_stack, G->kind == 4 ? game_flags_for(donor) : -1) && !is_32bit(donor)) {
+        if (!npdm_made(at, donor, folder_of(folder_id), game_srs, game_stack, G->kind == 4 ? game_flags_for(donor) : -1, 0 /* (game_gpu: not until it is tried with a game) */) && !is_32bit(donor)) {
             say("a 32-bit game in a 64-bit title's place needs the title's main.npdm made 32-bit, and it couldn't be: nothing started\n");
+            snprintf(move_why, sizeof move_why, "it is a 32-bit game, and the title's main.npdm couldn't be made 32-bit");
             flow_put_back();
             return -1;
         }
         // (the module is 64-bit code: a 32-bit game's process can't load it)
-        if (G->standin && G->kind != 4) {
+        if (G->standin && standin_fits(G->kind)) {
             // (its saves straight from the card: the module opens the card through kaiHEN 20261201's RO; the game's options)
             const char *sv = G->sdsaves && G->saves && hen_serves_npdm() ? G->saves : NULL;
             if (sv) mkdirs_for(sv), mkdir(sv, 0777);  // (with its parents)
@@ -812,7 +956,8 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s) {
             if (sv && !saves_on_card) say("saves: the module on the card can't serve them (an earlier one?): swapped with the title's instead\n");
         }
         else say(G->kind == 4 ? "the service stand-in isn't put in a 32-bit game (it is 64-bit code): a service the title doesn't allow is refused\n"
-                              : "the service stand-in: off (game.cfg): a service the title doesn't allow is refused, as the console does\n");
+                              : "the service stand-in: off (the game's options): a service the title doesn't allow is refused, as the console "
+                                "does, and the saves are swapped with the title's\n");
     }
     // (nx2-layered's name filter stand-in: when the game's folder has ngc-sdk.nso (nx2-layered's install makes it: the game's sdk
     // with its ProfanityFilter answering without the ngc:u service) and the game's options allow it, it goes in as the game's sdk,
@@ -1142,8 +1287,14 @@ int lfs_launch(const LfsGame *g, char *msg, size_t size) {
     if (slot) back_up_saves(donor);
     FlowState s;
     if (move_in(run, donor, &s) < 0) {
-        snprintf(msg, size, "The game couldn't be put in place: its code or files couldn't be moved (a romfs.bin of 4 GB or more needs an "
-                 "exFAT card). Nothing was started.");
+        if (left_folder) {
+            snprintf(msg, size, "%s already has another game in its place (kaiHEN's folder of %016llx), left by an earlier start with no "
+                     "record of it, so nothing was moved over it.", dname, (unsigned long long)left_folder);
+            result = 5;
+            goto end;
+        }
+        snprintf(msg, size, "The game couldn't be put in place: %s. Nothing was started. (%s/layered-log.txt has the whole log.)",
+                 move_why[0] ? move_why : "its code or files couldn't be moved", g->data);
         goto end;
     }
     if (slot && saves_on_card) {

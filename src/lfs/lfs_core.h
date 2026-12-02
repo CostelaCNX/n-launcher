@@ -1,4 +1,4 @@
-// From nx2-layered (MIT; layered/lfs_core.h of its development, f8adf81), shared with it: changes made here go there too, and
+// From nx2-layered (MIT; layered/lfs_core.h of its development, fa4fb29+), shared with it: changes made here go there too, and
 // back. nx2-flow's one change: swap_out_dir, swap_out with the slot's folder given whole (nx2-flow keeps a game's saves in its
 // own folder).
 //
@@ -432,7 +432,10 @@ static int mods_in(const char *home, const char *at, int by_path) {
 // 64-bit, so that its process is made 32-bit; -1 for a 64-bit game)
 // (the copy is the program that runs: run, an enhanced edition's 04; donor, its record, only when it is the same program. Returns
 // 0 when a 32-bit game's process would be made 64-bit (its flags not put in); 1 otherwise)
-static int npdm_made(const char *at, u64 donor, u64 run, u32 game_srs, u32 game_stack, int game_flags) {
+// game_gpu: the game's graphics memory (the header's word 0x10, a native Switch 2 title's: its limit of memory for the GPU).
+// It is raised to the game's only when the title has one of its own: a title with none (a Switch game's) gets the console's
+// own amount, which a number written here could make smaller.
+static int npdm_made(const char *at, u64 donor, u64 run, u32 game_srs, u32 game_stack, int game_flags, u32 game_gpu) {
     static u8 d[0x10000];
     char p[128], to[300];
     size_t size = 0;
@@ -451,8 +454,9 @@ static int npdm_made(const char *at, u64 donor, u64 run, u32 game_srs, u32 game_
         say("main.npdm: the title's own wasn't read, so it is used as it is (the game's system resource size and stack aren't set)\n");
         return !want32;
     }
-    u32 srs, stack;
-    memcpy(&srs, d + 0x14, 4), memcpy(&stack, d + 0x1C, 4);
+    u32 srs, stack, gpu;
+    memcpy(&srs, d + 0x14, 4), memcpy(&stack, d + 0x1C, 4), memcpy(&gpu, d + 0x10, 4);
+    const u32 want_gpu = gpu && game_gpu > gpu ? game_gpu : gpu;
     const u32 want_srs = game_srs > srs ? game_srs : srs, want_stack = game_stack > stack ? game_stack : stack;
     const int bits = game_flags >= 0 && !(game_flags & 1) && (d[0x0C] & 1);
     if (bits) {
@@ -460,11 +464,12 @@ static int npdm_made(const char *at, u64 donor, u64 run, u32 game_srs, u32 game_
             (unsigned)game_flags & 0xFF, (unsigned)d[0x0C]);
         d[0x0C] = (u8)game_flags;
     }
-    if (want_srs == srs && want_stack == stack && !bits) {
+    if (want_srs == srs && want_stack == stack && want_gpu == gpu && !bits) {
         say("main.npdm: the title's own fits the game (system resources %u KB, stack %u KB)\n", srs >> 10, stack >> 10);
         return !want32 || !(d[0x0C] & 1);
     }
-    memcpy(d + 0x14, &want_srs, 4), memcpy(d + 0x1C, &want_stack, 4);
+    memcpy(d + 0x14, &want_srs, 4), memcpy(d + 0x1C, &want_stack, 4), memcpy(d + 0x10, &want_gpu, 4);
+    if (want_gpu != gpu) say("main.npdm: graphics memory made the game's, %u MB (the title's %u)\n", want_gpu >> 20, gpu >> 20);
     // (a main.npdm of the game's own in its code (nx2-flow's games have one; kaiHEN serves it only when it is the title's) set
     // aside as main.npdm.game.nx2, and given back at Put back)
     char own[300], aside_own[300];

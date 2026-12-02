@@ -370,7 +370,10 @@ Request Menu::update(Keys k){
                 if(cursor==4){screen=Screen::Library;return request(Action::Logs);}
                 if(cursor==5&&!g.id.empty()){
                     auto cfg=game_settings(g);
-                    opt_sd_saves=(cfg["sd_saves"]=="0");
+                    if(opt_standin&&opt_sd_saves){opt_standin=true;opt_sd_saves=false;}
+                    else if(opt_standin&&!opt_sd_saves){opt_standin=false;opt_sd_saves=false;}
+                    else{opt_standin=true;opt_sd_saves=true;}
+                    cfg["standin"]=opt_standin?"1":"0";
                     cfg["sd_saves"]=opt_sd_saves?"1":"0";
                     Flow::WriteSettings(g.Folder()+"/game.cfg",cfg);
                     return {};
@@ -406,7 +409,12 @@ Request Menu::update(Keys k){
     if(k.y){
         screen=Screen::Options;cursor=0;
         const auto& g=games[selected];
-        opt_sd_saves=(g.format=="nup"||g.id.empty())?true:(game_settings(g)["sd_saves"]!="0");
+        if(g.format=="nup"||g.id.empty()){opt_standin=true;opt_sd_saves=true;}
+        else{
+            auto gcfg=game_settings(g);
+            opt_standin=(gcfg["standin"]!="0");
+            opt_sd_saves=opt_standin&&(gcfg["sd_saves"]!="0");
+        }
     }
     if(k.a){
         const auto& g=games[selected];
@@ -543,9 +551,11 @@ void Menu::draw(Canvas& c){
                     :(update_is_disabled(g)?tr("Update: Desativado (alterar)","Update: Disabled (change)"):tr("Selecionar update manualmente (.nsp/.nsz)","Select update manually (.nsp/.nsz)"));
                 row_str[3]=tr("Excluir arquivos / preparação…","Delete files / preparation…");
                 row_str[4]=tr("Ver registros da última operação","View last operation logs");
-                row_str[5]=opt_sd_saves
-                    ?tr("Saves no cartão (SD): Ativado","Saves on SD card: On")
-                    :tr("Saves no cartão (SD): Desativado (troca doador)","Saves on SD card: Off (swap donor)");
+                row_str[5]=!opt_standin
+                    ?tr("Stand-in + Saves no SD: Desativado","Stand-in + SD saves: Off")
+                    :opt_sd_saves
+                    ?tr("Stand-in + Saves no SD: Ativado","Stand-in + SD saves: On")
+                    :tr("Stand-in: Ativado · Saves: Troca doador","Stand-in: On · Saves: Swap donor");
             }else{
                 row_str[0]=tr("Memória por jogo","Per-game memory");
                 row_str[1]=tr("Preparar e verificar jogo","Prepare and verify game");

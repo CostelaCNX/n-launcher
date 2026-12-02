@@ -225,7 +225,8 @@ int main(int argc,char** argv){
                             lg.mode=3;
                             lg.chosen=std::strtoull(dcfg["donor_id"].c_str(),nullptr,16);
                         }
-                        if(dcfg["sd_saves"]=="0")lg.sdsaves=0;
+                        if(dcfg["standin"]=="0"){lg.standin=0;lg.sdsaves=0;}
+                        else if(dcfg["sd_saves"]=="0")lg.sdsaves=0;
                     }
                     char lmsg[512]{};
                     const int lrc=lfs_launch(&lg,lmsg,sizeof lmsg);
