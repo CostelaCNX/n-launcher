@@ -48,6 +48,10 @@ typedef struct {
     uint64_t card_save;     // the game's saves on the card, the largest user's of any slot (bytes; 0: none): what its save size is
                             // taken from when nothing else tells it
     int ngc;                // the name filter's stand-in (the game folder's ngc-sdk.nso, nx2-layered's) put in as its sdk
+    int standin;            // the service stand-in (sdmc:/nx2-flow/standin.nso, the kaiHEN fork's standin/) put in its code: a
+                            // service the title doesn't allow is answered with nothing instead of refused (kaiHEN 20261201)
+    int sdsaves;            // its saves served straight from its slot on the card by the stand-in module (the title's own saves
+                            // not swapped): needs the module and kaiHEN 20261201; else, or when not set, swapped as before
     int svc_ok;             // the user was told the title doesn't allow services the game uses, and goes on
 } LfsGame;
 
@@ -84,6 +88,9 @@ int lfs_enlarge(char* msg, size_t size);
 /// What an earlier start moved, put back (nx2-flow's, and nx2-layered's own). 0: done, or there was nothing; -1: not all
 /// could be: `msg` says what. Its log is sdmc:/nx2-flow/layered-restore.txt.
 int lfs_put_back(char* msg, size_t size);
+
+/// What the work says as it goes (each line of its log) and each file it moves or copies: for a screen of its progress. NULL: none.
+void lfs_hooks(void (*said)(const char* line), void (*copied)(const char* path));
 /// Whether a start's moves are still in place (the menu then puts them back before anything else).
 int lfs_in_place(void);
 

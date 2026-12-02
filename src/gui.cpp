@@ -357,6 +357,13 @@ Request Menu::update(Keys k){
                     return {};
                 }
                 if(cursor==4){screen=Screen::Library;return request(Action::Logs);}
+                if(cursor==5&&!g.id.empty()){
+                    auto cfg=game_settings(g);
+                    opt_sd_saves=(cfg["sd_saves"]=="0");
+                    cfg["sd_saves"]=opt_sd_saves?"1":"0";
+                    Flow::WriteSettings(g.Folder()+"/game.cfg",cfg);
+                    return {};
+                }
                 screen=Screen::Library;return {};
             }
             if(cursor==0){open_memory();return {};}
@@ -385,7 +392,11 @@ Request Menu::update(Keys k){
     if(k.left&&selected>0)--selected;
     if(k.down)selected=std::min(selected+3,int(games.size())-1);
     if(k.up)selected=std::max(0,selected-3);
-    if(k.y){screen=Screen::Options;cursor=0;}
+    if(k.y){
+        screen=Screen::Options;cursor=0;
+        const auto& g=games[selected];
+        opt_sd_saves=(g.format=="nup"||g.id.empty())?true:(game_settings(g)["sd_saves"]!="0");
+    }
     if(k.a){
         const auto& g=games[selected];
         if(!g.error.empty()){report(tr("Não foi possível abrir","Could not open"),g.error);return {};}
@@ -516,7 +527,9 @@ void Menu::draw(Canvas& c){
                     :(update_is_disabled(g)?tr("Update: Desativado (alterar)","Update: Disabled (change)"):tr("Selecionar update manualmente (.nsp/.nsz)","Select update manually (.nsp/.nsz)"));
                 row_str[3]=tr("Excluir arquivos / preparação…","Delete files / preparation…");
                 row_str[4]=tr("Ver registros da última operação","View last operation logs");
-                row_str[5]=tr("Voltar à biblioteca","Back to library");
+                row_str[5]=opt_sd_saves
+                    ?tr("Saves no cartão (SD): Ativado","Saves on SD card: On")
+                    :tr("Saves no cartão (SD): Desativado (troca doador)","Saves on SD card: Off (swap donor)");
             }else{
                 row_str[0]=tr("Memória por jogo","Per-game memory");
                 row_str[1]=tr("Preparar e verificar jogo","Prepare and verify game");

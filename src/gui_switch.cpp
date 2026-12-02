@@ -15,6 +15,7 @@ extern "C" { struct CpuWindow; CpuWindow* cpuwinGet(NWindow*); Result cpuwinWait
 #include "nx2link/crypto.hpp"
 #include "nx2link/sw1_container.hpp"
 #include "lfs/lfs_run.h"
+#include "lfs/standin_nso_data.h"
 #include <atomic>
 #include <memory>
 #include <mutex>
@@ -203,6 +204,7 @@ int main(int argc,char** argv){
                     else{job->success=false;job->result=menu.tr("O hbmenu não aceitou iniciar o carregador. Consulte os registros.","hbmenu refused to start the loader. Check the logs.");}
                 }
                 if(job->success&&job->request.action==Action::LaunchSw1){
+                    lfs_ensure_standin_nso();
                     LfsGame lg{};
                     lg.home=job->sw1_home.c_str();
                     lg.data=job->sw1_data.c_str();
@@ -215,13 +217,14 @@ int main(int argc,char** argv){
                     lg.save=job->sw1_info.save_size;
                     lg.journal=job->sw1_info.journal_size;
                     lg.mode=0;lg.chosen=0;lg.self=0;lg.warned=1;lg.bits_ok=1;
-                    lg.whole=0;lg.self_saves=nullptr;lg.card_save=0;lg.ngc=0;lg.svc_ok=1;
+                    lg.whole=1;lg.self_saves=nullptr;lg.card_save=0;lg.ngc=0;lg.standin=1;lg.sdsaves=1;lg.svc_ok=1;
                     if(!job->request.id.empty()){
                         auto dcfg=Flow::ReadSettings(std::string(Flow::kHome)+"/"+job->request.id+"/game.cfg");
                         if(dcfg["donor_mode"]=="chosen"&&!dcfg["donor_id"].empty()){
                             lg.mode=3;
                             lg.chosen=std::strtoull(dcfg["donor_id"].c_str(),nullptr,16);
                         }
+                        if(dcfg["sd_saves"]=="0")lg.sdsaves=0;
                     }
                     char lmsg[512]{};
                     const int lrc=lfs_launch(&lg,lmsg,sizeof lmsg);
