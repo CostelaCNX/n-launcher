@@ -17,7 +17,7 @@ Validation results apply to the specific titles, host/donor titles, and versions
 | **Kirby Air Riders** | NUP | Working | 0.0.27 | Community-reported working on console (launched over *Hollow Knight: Silksong – Switch 2 Edition*). |
 | **Splatoon Raiders** | NUP | Working | 0.0.27 | Community-reported working on console (launched over *Hollow Knight: Silksong – Switch 2 Edition*). |
 | **Star Fox** | NUP | Working | 0.0.27 | Community-reported working on console (launched over *Hollow Knight: Silksong – Switch 2 Edition*). |
-| **Yoshi and the Mysterious Book** | NUP | Working | 0.0.30 | Validated on console (launched over *Split Fiction*). |
+| **Yoshi and the Mysterious Book** | NUP | Not working yet (graphics) | 0.0.30 | Boots and plays audio over *Split Fiction*, but renders a solid red screen upon starting gameplay. |
 | **Kirby and the Forgotten Land (Nintendo Switch 2 Edition)** | NUP | Not working yet | 0.0.27 | Community-reported black screen on launch (tested over *Hollow Knight: Silksong – Switch 2 Edition*). |
 | **Mario Kart World** | Split NUP | Not working yet (host-limited) | 0.0.17 | Initializes CPU, audio, shaders and NVN buffers, but requires a host title with at least **192 MB Remote Memory** and **64 MB System Resource** (aborts on 48–64 MB hosts). |
 | **Mario Tennis Fever** | Split NUP | Not working yet | 0.0.22 | Loads RomFS and its dynamic `.nro` module via `ldr:ro`, then faults during dynamic module initialization. |
