@@ -479,6 +479,10 @@ static u64 read_host(void) {
     return h;
 }
 
+void lfs_set_allow_exploit_manual(int allow) {
+    lfs_allow_exploit_manual = allow ? 1 : 0;
+}
+
 uint64_t lfs_host_title(void) {
     u64 h = 0;
     svcGetInfo(&h, InfoType_ProgramId, CUR_PROCESS_HANDLE, 0);
@@ -500,6 +504,10 @@ int lfs_titles(int kind, int aspace, uint64_t game, int self, uint64_t *ids, cha
             ids[n] = d;
             name_of(d, names[n], sizeof names[n]);
             if (!names[n][0]) snprintf(names[n], sizeof names[n], "%016llx", (unsigned long long)d);
+            if (is_exploit_donor(d)) {
+                size_t len = strlen(names[n]);
+                if (len + 12 < sizeof names[n]) snprintf(names[n] + len, sizeof names[n] - len, " [EXPLOIT!]");
+            }
             n++;
         }
     nsExit();

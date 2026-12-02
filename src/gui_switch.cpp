@@ -205,6 +205,7 @@ int main(int argc,char** argv){
                 }
                 if(job->success&&job->request.action==Action::LaunchSw1){
                     lfs_ensure_standin_nso();
+                    lfs_set_allow_exploit_manual(menu.allow_exploit_manual()?1:0);
                     LfsGame lg{};
                     lg.home=job->sw1_home.c_str();
                     lg.data=job->sw1_data.c_str();
@@ -251,6 +252,7 @@ int main(int argc,char** argv){
             if(R_SUCCEEDED(envSetNextLoad(menu_path.c_str(),args.c_str()))){leave=true;break;}
             menu.offer_restart();
         }else if(req.action==Action::ListDonors){
+            lfs_set_allow_exploit_manual(menu.allow_exploit_manual()?1:0);
             uint64_t ids[64]{};char names[64][80]{};
             const uint64_t gtid=req.id.empty()?0:std::strtoull(req.id.c_str(),nullptr,16);
             int dkind=1,daspace=-1;

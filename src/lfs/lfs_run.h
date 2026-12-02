@@ -97,6 +97,9 @@ int lfs_in_place(void);
 /// The titles a game of this kind can run in place of, the game's own installed copy among them when `self` is set: their ids
 /// and names, at most `max`. -1 when the console's list of games can't be read.
 int lfs_titles(int kind, int aspace, uint64_t game, int self, uint64_t* ids, char (*names)[80], int max);
+/// Allow exploit entrypoint titles (Civ VII, SmileBASIC 4, Seedsow Lullaby) to appear in manual donor selection only.
+/// They are never selected in automatic/random mode regardless of this flag.
+void lfs_set_allow_exploit_manual(int allow);
 /// The title the homebrew menu was opened over (an enhanced edition's by its 01 record).
 uint64_t lfs_host_title(void);
 
