@@ -4,6 +4,9 @@ Validation results apply to the specific titles, host/donor titles, and versions
 
 ## Switch 2 (NUP — Generic Loader)
 
+> [!NOTE]
+> Community-validated with **Mario Kart World** as host title: *Pokopia*, *The Legend of Zelda: Ocarina of Time*, *Donkey Kong Bananza*, *Fast Fusion*, *Super Mario Bros. Wonder*, *Kirby Air Riders*, *Star Fox*, and *Mario Tennis Fever*.
+
 | Title | Format | Status | Version | Notes |
 |---|---|---|---|---|
 | **Pokopia** | Split NUP | Working | 0.0.16 | Graphics, audio, controls, saving and loading validated on console (no glitches observed). |
