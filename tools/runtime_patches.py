@@ -326,6 +326,53 @@ void nx2_heap_live(u64 base, u64 host, u64 most) {
                 nx2_log("[lang] IPC %s cmd %u -> language override applied\\n", who, (u64)cmd);
         }
     }''')
+    # Fix dynamic .nro lazy-binding signature: nn::ro's g_pLookupGlobalManualFunctionPointer takes (const void *source, const char *name),
+    # not (const char *name). Passing the symbol name in x0 caused a data abort in titles loading dynamic .nro modules (e.g. Mario Tennis Fever).
+    patch('loader.c',
+          'if (!v && manual_lookup) v = (void *)((u64 (*)(const char *))manual_lookup)(plt[i].name);',
+          'if (!v && manual_lookup) v = (void *)((u64 (*)(const void *, const char *))manual_lookup)(NULL, plt[i].name);')
+    # Mario Kart World (0400c3f00006e000) startup heap growth hook: starts with a 6300 MiB SDK heap then requests one 7206 MiB block.
+    patch('loader.c',
+          'static void apply_rela(const Nx2Module *m, const Rela *r, u64 count) {',
+'''static Result (*nl_mkw_allocate)(void **address, u64 size);
+static Result (*nl_mkw_set_heap)(u64 size);
+static u64 (*nl_mkw_get_heap)(void);
+static Result nl_mkw_startup_allocate(void **address, u64 size) {
+    if ((size >> 20) != 7206) return nl_mkw_allocate(address, size);
+    const u64 target = 7280ull << 20;
+    const u64 before = nl_mkw_get_heap();
+    if (before < target) {
+        nx2_log("[heap] MKW startup: growing SDK heap from %u to %u MiB\\n", before >> 20, target >> 20);
+        const Result changed = nl_mkw_set_heap(target);
+        const u64 actual = nl_mkw_get_heap();
+        nx2_log("[heap] MKW SDK resize result %x, heap %u MiB\\n", (u64)changed, actual >> 20);
+        if (R_FAILED(changed) || actual < size) {
+            *address = NULL;
+            return R_FAILED(changed) ? changed : 0x1003;
+        }
+    }
+    const Result result = nl_mkw_allocate(address, size);
+    nx2_log("[heap] MKW startup allocation of %u MiB returned %x\\n", size >> 20, (u64)result);
+    return result;
+}
+static void *nl_mkw_startup_override(const Nx2Module *m, const char *name, void *target) {
+    if (nx2_game_title_id != 0x0400c3f00006e000ull || strcmp(m->name, "main") || !target ||
+        strcmp(name, "_ZN2nn2os19AllocateMemoryBlockEPmm")) return NULL;
+    nl_mkw_set_heap = (Result (*)(u64))nx2_symbol("_ZN2nn2os17SetMemoryHeapSizeEm");
+    nl_mkw_get_heap = (u64 (*)(void))nx2_symbol("_ZN2nn2os17GetMemoryHeapSizeEv");
+    if (!nl_mkw_set_heap || !nl_mkw_get_heap) return NULL;
+    nl_mkw_allocate = (Result (*)(void **, u64))target;
+    return nl_mkw_startup_allocate;
+}
+static void apply_rela(const Nx2Module *m, const Rela *r, u64 count) {''')
+    patch('loader.c',
+'''            if (!s->shndx) {  // an import the port answers itself (gl2.c)
+                void *mine = nx2_override(name);
+                if (mine) v = mine, overridden++;''',
+'''            if (!s->shndx) {  // an import the port answers itself (gl2.c)
+                void *mine = nx2_override(name);
+                if (!mine) mine = nl_mkw_startup_override(m, name, v);
+                if (mine) v = mine, overridden++;''')
     # Both fallback and normal return paths point to our app, without changing activation.
     for p in (out/'loader/runtime').glob('*.c'):
         s=p.read_text(encoding='utf-8');s=s.replace('sdmc:/switch/nx2-flow/nx2-flow.nro','sdmc:/switch/n-launcher/n-launcher.nro').replace('sdmc:/nx2-flow/next.txt','sdmc:/switch/n-launcher/next.txt')
