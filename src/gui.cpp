@@ -643,7 +643,7 @@ void Menu::draw(Canvas& c){
                     ?tr("Stand-in + Saves no SD: Ativado","Stand-in + SD saves: On")
                     :tr("Stand-in: Ativado · Saves: Troca doador","Stand-in: On · Saves: Swap donor");
                 row_str[6]=opt_gpu_mb
-                    ?(std::string(tr("Memória GPU (LayeredFS): ","GPU memory (LayeredFS): "))+std::to_string(opt_gpu_mb)+" MB")
+                    ?(std::string(tr("Memória GPU (LayeredFS): ","GPU memory (LayeredFS): "))+std::to_string(opt_gpu_mb)+tr(" MB (Avançado)"," MB (Advanced)"))
                     :tr("Memória GPU (LayeredFS): Automático","GPU memory (LayeredFS): Automatic");
                 row_str[7]=mods_row;
             }else{

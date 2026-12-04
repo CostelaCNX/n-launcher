@@ -26,6 +26,57 @@ extern "C" { struct CpuWindow; CpuWindow* cpuwinGet(NWindow*); Result cpuwinWait
 #include <vector>
 extern "C" const unsigned char nl_runtime_begin[],nl_runtime_end[];
 namespace {
+void remove_tree_horizon(const std::filesystem::path& p){
+    namespace fs=std::filesystem;
+    std::error_code ec;
+    if(!fs::exists(p,ec)||ec)return;
+    if(fs::is_directory(p,ec)&&!ec){
+        std::vector<fs::path> kids;
+        {
+            for(auto it=fs::directory_iterator(p,ec);!ec&&it!=fs::directory_iterator();it.increment(ec))
+                kids.push_back(it->path());
+        }
+        for(const auto& k:kids)remove_tree_horizon(k);
+    }
+    fs::remove(p,ec);
+}
+bool copy_tree_horizon(const std::filesystem::path& src,const std::filesystem::path& dst){
+    namespace fs=std::filesystem;
+    std::error_code ec;
+    if(!fs::is_directory(src,ec)||ec)return false;
+    fs::create_directories(dst,ec);
+    if(ec)return false;
+    std::vector<std::pair<fs::path,bool>> kids;
+    {
+        for(auto it=fs::directory_iterator(src,ec);!ec&&it!=fs::directory_iterator();it.increment(ec)){
+            std::error_code tec;
+            kids.push_back({it->path(),it->is_directory(tec)&&!tec});
+        }
+    }
+    if(ec)return false;
+    std::vector<char> buf(65536);
+    for(const auto& [kp,is_dir]:kids){
+        const fs::path out_p=dst/kp.filename();
+        if(is_dir){
+            if(!copy_tree_horizon(kp,out_p))return false;
+        }else{
+            FILE* in=std::fopen(kp.string().c_str(),"rb");
+            if(!in)return false;
+            FILE* out=std::fopen(out_p.string().c_str(),"wb");
+            if(!out){std::fclose(in);return false;}
+            bool ok=true;
+            for(;;){
+                const size_t n=std::fread(buf.data(),1,buf.size(),in);
+                if(n>0&&std::fwrite(buf.data(),1,n,out)!=n){ok=false;break;}
+                if(n<buf.size()){if(std::ferror(in))ok=false;break;}
+            }
+            if(std::fclose(out)!=0)ok=false;
+            std::fclose(in);
+            if(!ok)return false;
+        }
+    }
+    return true;
+}
 void install_runtime(){
     nlauncher::launch_trace("runtime.install.begin");
     namespace fs=std::filesystem;
@@ -264,18 +315,19 @@ int main(int argc,char** argv){
                     if(lg.sdsaves&&!job->sw1_saves.empty()){
                         std::error_code bec;
                         const auto src_p=std::filesystem::u8path(job->sw1_saves);
-                        if(std::filesystem::is_directory(src_p,bec)&&!bec&&std::filesystem::directory_iterator(src_p,bec)!=std::filesystem::directory_iterator()){
+                        bool has_files=false;
+                        if(std::filesystem::is_directory(src_p,bec)&&!bec){
+                            has_files=(std::filesystem::directory_iterator(src_p,bec)!=std::filesystem::directory_iterator());
+                        }
+                        if(has_files){
                             const auto tmp_p=std::filesystem::u8path(job->sw1_saves+".bak.tmp");
                             const auto bak_p=std::filesystem::u8path(job->sw1_saves+".bak");
-                            std::filesystem::remove_all(tmp_p,bec);
-                            bec.clear();
-                            std::filesystem::copy(src_p,tmp_p,std::filesystem::copy_options::recursive|std::filesystem::copy_options::overwrite_existing,bec);
-                            if(!bec){
-                                std::filesystem::remove_all(bak_p,bec);
-                                bec.clear();
+                            remove_tree_horizon(tmp_p);
+                            if(copy_tree_horizon(src_p,tmp_p)){
+                                remove_tree_horizon(bak_p);
                                 std::filesystem::rename(tmp_p,bak_p,bec);
                             }else{
-                                std::filesystem::remove_all(tmp_p,bec);
+                                remove_tree_horizon(tmp_p);
                             }
                         }
                     }
