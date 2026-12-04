@@ -1764,6 +1764,160 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
     }
 }
 
+#ifdef __SWITCH2__
+namespace {
+
+struct NupAsyncWriter {
+    static constexpr size_t kChunkSize = 4u << 20;
+    static constexpr size_t kPoolCount = 4;
+
+    std::FILE* fp = nullptr;
+    Thread thread{};
+    bool started = false;
+    std::mutex mtx;
+    std::condition_variable cv_free;
+    std::condition_variable cv_ready;
+    std::vector<std::vector<uint8_t>> pool;
+    std::deque<size_t> free_q;
+    std::deque<std::pair<size_t, size_t>> ready_q;
+    bool eof = false;
+    bool abort_flag = false;
+    bool write_failed = false;
+    size_t cur_idx = kPoolCount;
+    size_t cur_pos = 0;
+
+    explicit NupAsyncWriter(std::FILE* out) : fp(out), pool(kPoolCount) {
+        for (size_t i = 0; i < kPoolCount; ++i) {
+            pool[i].resize(kChunkSize);
+            free_q.push_back(i);
+        }
+        if (R_SUCCEEDED(threadCreate(&thread, &NupAsyncWriter::entry, this, nullptr, 0x20000, 0x2c, -2))) {
+            if (R_SUCCEEDED(threadStart(&thread))) started = true;
+            else threadClose(&thread);
+        }
+    }
+    ~NupAsyncWriter() { stop_and_join(true); }
+
+    static void entry(void* arg) { static_cast<NupAsyncWriter*>(arg)->run(); }
+
+    void run() {
+        for (;;) {
+            std::pair<size_t, size_t> item{};
+            {
+                std::unique_lock<std::mutex> lk(mtx);
+                cv_ready.wait(lk, [&] { return !ready_q.empty() || eof || abort_flag; });
+                if (abort_flag || (ready_q.empty() && eof)) break;
+                item = ready_q.front();
+                ready_q.pop_front();
+            }
+            const bool ok = (item.second == 0) ||
+                            (std::fwrite(pool[item.first].data(), 1, item.second, fp) == item.second);
+            {
+                std::lock_guard<std::mutex> lk(mtx);
+                if (!ok) write_failed = true;
+                free_q.push_back(item.first);
+            }
+            cv_free.notify_one();
+            if (!ok) break;
+        }
+    }
+
+    bool acquire_cur() {
+        if (cur_idx < kPoolCount) return true;
+        if (!started) { cur_idx = 0; cur_pos = 0; return !write_failed; }
+        std::unique_lock<std::mutex> lk(mtx);
+        cv_free.wait(lk, [&] { return !free_q.empty() || write_failed || abort_flag; });
+        if (write_failed || abort_flag) return false;
+        cur_idx = free_q.front();
+        free_q.pop_front();
+        cur_pos = 0;
+        return true;
+    }
+
+    bool flush_cur() {
+        if (cur_idx >= kPoolCount || cur_pos == 0) return !write_failed;
+        if (!started) {
+            const bool ok = (std::fwrite(pool[cur_idx].data(), 1, cur_pos, fp) == cur_pos);
+            cur_pos = 0;
+            if (!ok) write_failed = true;
+            return ok;
+        }
+        {
+            std::lock_guard<std::mutex> lk(mtx);
+            if (write_failed || abort_flag) return false;
+            ready_q.push_back({cur_idx, cur_pos});
+        }
+        cur_idx = kPoolCount;
+        cur_pos = 0;
+        cv_ready.notify_one();
+        return true;
+    }
+
+    bool writable_span(uint8_t*& ptr, size_t& avail) {
+        if (!acquire_cur()) return false;
+        if (cur_pos >= kChunkSize) {
+            if (!flush_cur() || !acquire_cur()) return false;
+        }
+        ptr = pool[cur_idx].data() + cur_pos;
+        avail = kChunkSize - cur_pos;
+        return true;
+    }
+
+    bool commit(size_t n) {
+        cur_pos += n;
+        return (cur_pos >= kChunkSize) ? flush_cur() : true;
+    }
+
+    bool write(const void* data, size_t len) {
+        const auto* src = static_cast<const uint8_t*>(data);
+        while (len > 0) {
+            uint8_t* dst = nullptr;
+            size_t avail = 0;
+            if (!writable_span(dst, avail)) return false;
+            const size_t take = std::min(len, avail);
+            std::memcpy(dst, src, take);
+            src += take;
+            len -= take;
+            if (!commit(take)) return false;
+        }
+        return true;
+    }
+
+    bool finish() {
+        if (!flush_cur()) { stop_and_join(true); return false; }
+        stop_and_join(false);
+        return !write_failed;
+    }
+
+    void stop_and_join(bool abort_now) {
+        if (!started) return;
+        {
+            std::lock_guard<std::mutex> lk(mtx);
+            if (abort_now) abort_flag = true;
+            else eof = true;
+        }
+        cv_ready.notify_all();
+        cv_free.notify_all();
+        threadWaitForExit(&thread);
+        threadClose(&thread);
+        started = false;
+    }
+};
+
+struct NupFileGuard {
+    std::FILE* fp = nullptr;
+    ~NupFileGuard() { if (fp) std::fclose(fp); }
+    bool close() {
+        if (!fp) return true;
+        const int r = std::fclose(fp);
+        fp = nullptr;
+        return r == 0;
+    }
+};
+
+} // namespace
+#endif
+
 bool extract_nup_for_layered(const Input& input, const std::filesystem::path& out_dir,
                              Sw1ExtractInfo& info, const Sw1Progress& progress, std::string& error,
                              bool force_reextract) {
@@ -2044,156 +2198,8 @@ bool extract_nup_for_layered(const Input& input, const std::filesystem::path& ou
             // Release exefs scratch buffer before allocating async RomFS ring pool
             std::vector<uint8_t>().swap(out_buf);
 
-            struct NupAsyncWriter {
-                static constexpr size_t kChunkSize = 4u << 20;
-                static constexpr size_t kPoolCount = 4;
-
-                std::FILE* fp = nullptr;
-                Thread thread{};
-                bool started = false;
-                std::mutex mtx;
-                std::condition_variable cv_free;
-                std::condition_variable cv_ready;
-                std::vector<std::vector<uint8_t>> pool;
-                std::deque<size_t> free_q;
-                std::deque<std::pair<size_t, size_t>> ready_q;
-                bool eof = false;
-                bool abort_flag = false;
-                bool write_failed = false;
-                size_t cur_idx = kPoolCount;
-                size_t cur_pos = 0;
-
-                explicit NupAsyncWriter(std::FILE* out) : fp(out), pool(kPoolCount) {
-                    for (size_t i = 0; i < kPoolCount; ++i) {
-                        pool[i].resize(kChunkSize);
-                        free_q.push_back(i);
-                    }
-                    if (R_SUCCEEDED(threadCreate(&thread, &NupAsyncWriter::entry, this, nullptr, 0x20000, 0x2c, -2))) {
-                        if (R_SUCCEEDED(threadStart(&thread))) started = true;
-                        else threadClose(&thread);
-                    }
-                }
-                ~NupAsyncWriter() { stop_and_join(true); }
-
-                static void entry(void* arg) { static_cast<NupAsyncWriter*>(arg)->run(); }
-
-                void run() {
-                    for (;;) {
-                        std::pair<size_t, size_t> item{};
-                        {
-                            std::unique_lock<std::mutex> lk(mtx);
-                            cv_ready.wait(lk, [&] { return !ready_q.empty() || eof || abort_flag; });
-                            if (abort_flag || (ready_q.empty() && eof)) break;
-                            item = ready_q.front();
-                            ready_q.pop_front();
-                        }
-                        const bool ok = (item.second == 0) ||
-                                        (std::fwrite(pool[item.first].data(), 1, item.second, fp) == item.second);
-                        {
-                            std::lock_guard<std::mutex> lk(mtx);
-                            if (!ok) write_failed = true;
-                            free_q.push_back(item.first);
-                        }
-                        cv_free.notify_one();
-                        if (!ok) break;
-                    }
-                }
-
-                bool acquire_cur() {
-                    if (cur_idx < kPoolCount) return true;
-                    if (!started) { cur_idx = 0; cur_pos = 0; return !write_failed; }
-                    std::unique_lock<std::mutex> lk(mtx);
-                    cv_free.wait(lk, [&] { return !free_q.empty() || write_failed || abort_flag; });
-                    if (write_failed || abort_flag) return false;
-                    cur_idx = free_q.front();
-                    free_q.pop_front();
-                    cur_pos = 0;
-                    return true;
-                }
-
-                bool flush_cur() {
-                    if (cur_idx >= kPoolCount || cur_pos == 0) return !write_failed;
-                    if (!started) {
-                        const bool ok = (std::fwrite(pool[cur_idx].data(), 1, cur_pos, fp) == cur_pos);
-                        cur_pos = 0;
-                        if (!ok) write_failed = true;
-                        return ok;
-                    }
-                    {
-                        std::lock_guard<std::mutex> lk(mtx);
-                        if (write_failed || abort_flag) return false;
-                        ready_q.push_back({cur_idx, cur_pos});
-                    }
-                    cur_idx = kPoolCount;
-                    cur_pos = 0;
-                    cv_ready.notify_one();
-                    return true;
-                }
-
-                bool writable_span(uint8_t*& ptr, size_t& avail) {
-                    if (!acquire_cur()) return false;
-                    if (cur_pos >= kChunkSize) {
-                        if (!flush_cur() || !acquire_cur()) return false;
-                    }
-                    ptr = pool[cur_idx].data() + cur_pos;
-                    avail = kChunkSize - cur_pos;
-                    return true;
-                }
-
-                bool commit(size_t n) {
-                    cur_pos += n;
-                    return (cur_pos >= kChunkSize) ? flush_cur() : true;
-                }
-
-                bool write(const void* data, size_t len) {
-                    const auto* src = static_cast<const uint8_t*>(data);
-                    while (len > 0) {
-                        uint8_t* dst = nullptr;
-                        size_t avail = 0;
-                        if (!writable_span(dst, avail)) return false;
-                        const size_t take = std::min(len, avail);
-                        std::memcpy(dst, src, take);
-                        src += take;
-                        len -= take;
-                        if (!commit(take)) return false;
-                    }
-                    return true;
-                }
-
-                bool finish() {
-                    if (!flush_cur()) { stop_and_join(true); return false; }
-                    stop_and_join(false);
-                    return !write_failed;
-                }
-
-                void stop_and_join(bool abort_now) {
-                    if (!started) return;
-                    {
-                        std::lock_guard<std::mutex> lk(mtx);
-                        if (abort_now) abort_flag = true;
-                        else eof = true;
-                    }
-                    cv_ready.notify_all();
-                    cv_free.notify_all();
-                    threadWaitForExit(&thread);
-                    threadClose(&thread);
-                    started = false;
-                }
-            };
-
-            struct FileGuard {
-                std::FILE* fp = nullptr;
-                ~FileGuard() { if (fp) std::fclose(fp); }
-                bool close() {
-                    if (!fp) return true;
-                    const int r = std::fclose(fp);
-                    fp = nullptr;
-                    return r == 0;
-                }
-            };
-
             const fs::path rpath = stage / "romfs.bin";
-            FileGuard rf{std::fopen(rpath.string().c_str(), "wb")};
+            NupFileGuard rf{std::fopen(rpath.string().c_str(), "wb")};
             if (!rf.fp) { error = "Não foi possível criar romfs.bin"; return false; }
             std::setvbuf(rf.fp, nullptr, _IONBF, 0);
 
