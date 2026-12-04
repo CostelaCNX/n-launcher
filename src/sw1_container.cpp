@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT
 #include "nx2link/sw1_container.hpp"
-#include "archive.hpp"
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
@@ -10,6 +9,7 @@
 #include <memory>
 #include <sstream>
 #ifdef __SWITCH2__
+#include "archive.hpp"
 #include <switch.h>
 #include <zstd.h>
 #endif
@@ -1762,6 +1762,11 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
 bool extract_nup_for_layered(const Input& input, const std::filesystem::path& out_dir,
                              Sw1ExtractInfo& info, const Sw1Progress& progress, std::string& error,
                              bool force_reextract) {
+#ifndef __SWITCH2__
+    (void)input; (void)out_dir; (void)info; (void)progress; (void)force_reextract;
+    error = "Extração de NUP para LayeredFS disponível apenas no Switch 2";
+    return false;
+#else
     namespace fs = std::filesystem;
     std::error_code ec;
     if (!force_reextract && read_extracted_sw1_info(out_dir, info)) {
@@ -2065,6 +2070,7 @@ bool extract_nup_for_layered(const Input& input, const std::filesystem::path& ou
         error = e.what();
         return false;
     }
+#endif
 }
 
 bool read_extracted_sw1_info(const std::filesystem::path& game_dir, Sw1ExtractInfo& info) {
