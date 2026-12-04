@@ -53,7 +53,7 @@ private:
     std::string donor_reqs;
     std::uint64_t selected_donor{};
     nx2link::MemoryProfile memory{};std::string update_version;uint64_t update_size{};
-    bool working{},cancel{},automatic_updates{true},startup_check_pending{true},english{},beta_updates{},opt_sd_saves{true},opt_standin{true},allow_exploit_donors{};unsigned opt_gpu_mb{};float progress{-1};
+    bool working{},cancel{},automatic_updates{true},startup_check_pending{true},english{},beta_updates{},opt_sd_saves{true},opt_standin{true},opt_mods{true},allow_exploit_donors{};unsigned opt_gpu_mb{};int opt_mod_files{};float progress{-1};
     std::string update_notice;
     std::size_t message_scroll{};unsigned frames{};
 };
