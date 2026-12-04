@@ -240,6 +240,8 @@ int main(int argc,char** argv){
                     lg.journal=job->sw1_info.journal_size;
                     lg.mode=0;lg.chosen=0;lg.self=0;lg.warned=1;lg.bits_ok=1;
                     lg.whole=1;lg.self_saves=nullptr;lg.card_save=0;lg.ngc=0;lg.standin=1;lg.sdsaves=1;lg.svc_ok=1;
+                    std::string sw1_mods=job->sw1_data+"/mods";
+                    bool mods_on=true;
                     if(!job->request.id.empty()){
                         auto dcfg=Flow::ReadSettings(std::string(Flow::kHome)+"/"+job->request.id+"/game.cfg");
                         if(dcfg["donor_mode"]=="chosen"&&!dcfg["donor_id"].empty()){
@@ -248,9 +250,33 @@ int main(int argc,char** argv){
                         }
                         if(dcfg["standin"]=="0"){lg.standin=0;lg.sdsaves=0;}
                         else if(dcfg["sd_saves"]=="0")lg.sdsaves=0;
+                        if(dcfg["mods"]=="0")mods_on=false;
                         if(!dcfg["gpu_mb"].empty()){
                             const unsigned long gm=std::strtoul(dcfg["gpu_mb"].c_str(),nullptr,10);
                             if(gm>=32&&gm<=512)lg.gpu_mb=static_cast<unsigned>(gm);
+                        }
+                    }
+                    {
+                        std::error_code mec;
+                        if(mods_on&&std::filesystem::is_directory(std::filesystem::u8path(sw1_mods),mec)&&!mec)
+                            lg.mods=sw1_mods.c_str();
+                    }
+                    if(lg.sdsaves&&!job->sw1_saves.empty()){
+                        std::error_code bec;
+                        const auto src_p=std::filesystem::u8path(job->sw1_saves);
+                        if(std::filesystem::is_directory(src_p,bec)&&!bec&&std::filesystem::directory_iterator(src_p,bec)!=std::filesystem::directory_iterator()){
+                            const auto tmp_p=std::filesystem::u8path(job->sw1_saves+".bak.tmp");
+                            const auto bak_p=std::filesystem::u8path(job->sw1_saves+".bak");
+                            std::filesystem::remove_all(tmp_p,bec);
+                            bec.clear();
+                            std::filesystem::copy(src_p,tmp_p,std::filesystem::copy_options::recursive|std::filesystem::copy_options::overwrite_existing,bec);
+                            if(!bec){
+                                std::filesystem::remove_all(bak_p,bec);
+                                bec.clear();
+                                std::filesystem::rename(tmp_p,bak_p,bec);
+                            }else{
+                                std::filesystem::remove_all(tmp_p,bec);
+                            }
                         }
                     }
                     char lmsg[512]{};

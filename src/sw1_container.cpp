@@ -2159,6 +2159,48 @@ bool extract_nup_for_layered(const Input& input, const std::filesystem::path& ou
                 if (rc != 0 || produced != f.size) { error = "Arquivo Zstd incompleto no NUP"; return false; }
                 return true;
             }
+            if (f.codec == 2) {
+                uint8_t hdr[16];
+                reader.read(f.at, hdr, sizeof hdr);
+                uint32_t shift = 0, num_blocks = 0;
+                if (nx2_lz4b_parse_header(hdr, f.stored, f.size, &shift, &num_blocks) != 0) {
+                    error = "Cabeçalho LZ4B inválido no NUP";
+                    return false;
+                }
+                const uint64_t bsize = uint64_t{1} << shift;
+                const uint64_t table_end = 16ull + (uint64_t(num_blocks) + 1ull) * 8ull;
+                std::vector<uint8_t> raw_offs(257 * 8);
+                uint64_t got = 0;
+                for (uint32_t base = 0; base < num_blocks; base += 256u) {
+                    const uint32_t batch = std::min<uint32_t>(256u, num_blocks - base);
+                    reader.read(f.at + 16ull + uint64_t(base) * 8ull, raw_offs.data(), (uint64_t(batch) + 1ull) * 8ull);
+                    for (uint32_t j = 0; j < batch; ++j) {
+                        const uint64_t boff = rd64(raw_offs.data() + size_t(j) * 8u);
+                        const uint64_t bend = rd64(raw_offs.data() + size_t(j + 1u) * 8u);
+                        const uint64_t rlen = std::min<uint64_t>(bsize, f.size - got);
+                        if (boff < table_end || bend < boff || bend > f.stored) { error = "Tabela LZ4B inválida no NUP"; return false; }
+                        const uint64_t blen = bend - boff;
+                        if (blen == 0 || blen > rlen) { error = "Bloco LZ4B inválido no NUP"; return false; }
+                        if (blen == rlen) {
+                            reader.read(f.at + boff, out_buf.data(), size_t(rlen));
+                        } else {
+                            reader.read(f.at + boff, in_buf.data(), size_t(blen));
+                            if (nx2_lz4_decompress_safe(in_buf.data(), size_t(blen), out_buf.data(), size_t(rlen)) != 0) {
+                                error = "Bloco LZ4B corrompido no NUP";
+                                return false;
+                            }
+                        }
+                        if (std::fwrite(out_buf.data(), 1, size_t(rlen), out) != size_t(rlen)) {
+                            error = "Falha ao gravar arquivo LZ4B do NUP (cartão cheio?)";
+                            return false;
+                        }
+                        got += rlen;
+                        done_bytes += rlen;
+                        report_progress(label);
+                    }
+                }
+                return got == f.size;
+            }
             error = "Codec não suportado no NUP";
             return false;
         };
@@ -2268,6 +2310,53 @@ bool extract_nup_for_layered(const Input& input, const std::filesystem::path& ou
                         }
                         if (rc != 0 || produced != f.size) { error = "Arquivo Zstd incompleto no NUP"; return false; }
                         return true;
+                    }
+                    if (f.codec == 2) {
+                        uint8_t hdr[16];
+                        reader.read(f.at, hdr, sizeof hdr);
+                        uint32_t shift = 0, num_blocks = 0;
+                        if (nx2_lz4b_parse_header(hdr, f.stored, f.size, &shift, &num_blocks) != 0) {
+                            error = "Cabeçalho LZ4B inválido no NUP";
+                            return false;
+                        }
+                        const uint64_t bsize = uint64_t{1} << shift;
+                        const uint64_t table_end = 16ull + (uint64_t(num_blocks) + 1ull) * 8ull;
+                        std::vector<uint8_t> raw_offs(257 * 8), lz_plain(NX2_LZ4B_MAX_BLOCK);
+                        uint64_t got = 0;
+                        for (uint32_t base = 0; base < num_blocks; base += 256u) {
+                            const uint32_t batch = std::min<uint32_t>(256u, num_blocks - base);
+                            reader.read(f.at + 16ull + uint64_t(base) * 8ull, raw_offs.data(), (uint64_t(batch) + 1ull) * 8ull);
+                            for (uint32_t j = 0; j < batch; ++j) {
+                                const uint64_t boff = rd64(raw_offs.data() + size_t(j) * 8u);
+                                const uint64_t bend = rd64(raw_offs.data() + size_t(j + 1u) * 8u);
+                                const uint64_t rlen = std::min<uint64_t>(bsize, f.size - got);
+                                if (boff < table_end || bend < boff || bend > f.stored) { error = "Tabela LZ4B inválida no NUP"; return false; }
+                                const uint64_t blen = bend - boff;
+                                if (blen == 0 || blen > rlen) { error = "Bloco LZ4B inválido no NUP"; return false; }
+                                uint8_t* dst = nullptr;
+                                size_t avail = 0;
+                                const bool direct = writer.writable_span(dst, avail) && avail >= size_t(rlen);
+                                uint8_t* target = direct ? dst : lz_plain.data();
+                                if (blen == rlen) {
+                                    reader.read(f.at + boff, target, size_t(rlen));
+                                } else {
+                                    reader.read(f.at + boff, in_buf.data(), size_t(blen));
+                                    if (nx2_lz4_decompress_safe(in_buf.data(), size_t(blen), target, size_t(rlen)) != 0) {
+                                        error = "Bloco LZ4B corrompido no NUP";
+                                        return false;
+                                    }
+                                }
+                                if (direct) {
+                                    if (!writer.commit(size_t(rlen))) { error = "Falha ao gravar romfs.bin LZ4B (cartão cheio?)"; return false; }
+                                } else {
+                                    if (!writer.write(lz_plain.data(), size_t(rlen))) { error = "Falha ao gravar romfs.bin LZ4B (cartão cheio?)"; return false; }
+                                }
+                                got += rlen;
+                                done_bytes += rlen;
+                                report_progress("Extraindo RomFS");
+                            }
+                        }
+                        return got == f.size;
                     }
                     error = "Codec não suportado no NUP";
                     return false;

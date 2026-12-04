@@ -3,6 +3,10 @@
 #pragma once
 #include "nx2link/input.hpp"
 #include "nx2link/crypto.hpp"
+#ifndef NX2_LZ4B_NO_SPINLOCK
+#define NX2_LZ4B_NO_SPINLOCK
+#endif
+#include "nx2link/lz4b.h"
 #include "zstd.h"
 #include <algorithm>
 #include <cstring>
@@ -116,6 +120,16 @@ public:
                 }
             }
             if(rc||produced!=file.size)bad("Truncated Zstd frame or incorrect expanded size");
+        } else if(file.codec==2) {
+            if(file.size>0) {
+                std::vector<uint8_t> scratch(NX2_LZ4B_MAX_BLOCK);
+                auto rfn=[](void* ctx,uint64_t at,void* dst,uint64_t sz)->uint32_t{
+                    try{static_cast<const Input*>(ctx)->read(at,dst,size_t(sz));return 0;}
+                    catch(...){return NX2_LZ4B_ERR_IO;}
+                };
+                if(nx2_lz4b_read_whole(rfn,const_cast<Input*>(&input_),file.at,file.stored,bytes.data(),file.size,scratch.data())!=0)
+                    bad("Invalid or truncated LZ4B payload");
+            }
         } else bad("Unsupported NUP file codec");
         bytes.resize(size_t(file.size));auto hash=digest256(bytes.data(),bytes.size());
         if(hash!=file.hash)bad("Program file SHA-256 mismatch");
@@ -127,7 +141,7 @@ public:
         File result{le(f+8,8),le(f+16,8),le(f+24,8),{},f[0x40]};
         std::memcpy(result.hash.data(),f+32,32);
         bounds(result.at,result.stored,input_.size());
-        if(((result.size||result.stored)&&result.at<blob_) || result.codec>1)bad("Invalid payload offset/codec");
+        if(((result.size||result.stored)&&result.at<blob_) || result.codec>2)bad("Invalid payload offset/codec");
         return result;
     }
     std::map<std::string,uint64_t> romfs() const {
