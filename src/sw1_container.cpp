@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "nx2link/sw1_container.hpp"
+#include "archive.hpp"
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
@@ -1755,6 +1756,314 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
     } catch (...) {
         fs::remove_all(stage, ec);
         throw;
+    }
+}
+
+bool extract_nup_for_layered(const Input& input, const std::filesystem::path& out_dir,
+                             Sw1ExtractInfo& info, const Sw1Progress& progress, std::string& error,
+                             bool force_reextract) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (!force_reextract && read_extracted_sw1_info(out_dir, info)) {
+        if (progress) progress("Jogo já extraído; reutilizando", 1.0);
+        return true;
+    }
+    auto wr32 = [](uint8_t* p, uint32_t v) {
+        p[0] = uint8_t(v); p[1] = uint8_t(v >> 8); p[2] = uint8_t(v >> 16); p[3] = uint8_t(v >> 24);
+    };
+    auto wr64 = [&](uint8_t* p, uint64_t v) { wr32(p, uint32_t(v)); wr32(p + 4, uint32_t(v >> 32)); };
+    auto rom_hash = [](uint32_t parent, const std::string& name) {
+        uint32_t h = parent ^ 123456789u;
+        for (char ch : name) { h = (h >> 5) | (h << 27); h ^= uint8_t(ch); }
+        return h;
+    };
+    auto rom_buckets = [](uint32_t n) {
+        if (n < 3) return 3u;
+        if (n < 19) return n | 1u;
+        while (n % 2 == 0 || n % 3 == 0 || n % 5 == 0 || n % 7 == 0 || n % 11 == 0 || n % 13 == 0 || n % 17 == 0) ++n;
+        return n;
+    };
+
+    const fs::path stage = out_dir;
+    try {
+        if (progress) progress("Lendo índice do NUP…", 0.0);
+        archive_detail::Archive arch(input);
+        auto [pkg, exefs_map] = arch.program();
+        auto romfs_map = arch.romfs();
+
+        // Build RomFS layout (Switch RomFS 0x200 header + 16-byte aligned file payloads + 4 hash/entry tables)
+        struct RomFile { std::string name; uint64_t size; uint64_t idx; };
+        struct RomDir { std::string name; int parent{}; std::vector<int> subs; std::vector<RomFile> files; };
+        struct Node {
+            std::map<std::string, std::unique_ptr<Node>> dirs;
+            std::map<std::string, std::pair<uint64_t, uint64_t>> files;
+        };
+        Node root;
+        for (const auto& [rpath, fidx] : romfs_map) {
+            const auto fmeta = arch.file(fidx);
+            Node* d = &root;
+            size_t at = 0;
+            for (;;) {
+                const size_t sl = rpath.find('/', at);
+                if (sl == std::string::npos) {
+                    const std::string nm = rpath.substr(at);
+                    if (d->dirs.count(nm)) { error = "Conflito de arquivo/pasta no RomFS do NUP: " + rpath; return false; }
+                    d->files[nm] = {fmeta.size, fidx};
+                    break;
+                }
+                const std::string nm = rpath.substr(at, sl - at);
+                if (d->files.count(nm)) { error = "Conflito de pasta/arquivo no RomFS do NUP: " + rpath; return false; }
+                auto& next = d->dirs[nm];
+                if (!next) next = std::make_unique<Node>();
+                d = next.get();
+                at = sl + 1;
+            }
+        }
+        std::vector<RomDir> dirs(1);
+        std::vector<const Node*> nodes{&root};
+        for (size_t k = 0; k < nodes.size(); ++k) {
+            for (const auto& [nm, ch] : nodes[k]->dirs) {
+                RomDir rd; rd.name = nm; rd.parent = int(k);
+                dirs.push_back(std::move(rd));
+                dirs[k].subs.push_back(int(dirs.size()) - 1);
+                nodes.push_back(ch.get());
+            }
+            for (const auto& [nm, entry] : nodes[k]->files) {
+                dirs[k].files.push_back({nm, entry.first, entry.second});
+            }
+        }
+        auto pad4 = [](uint64_t n) { return (n + 3) & ~uint64_t{3}; };
+        std::vector<uint32_t> dir_at(dirs.size());
+        uint32_t dat = 0;
+        for (size_t k = 0; k < dirs.size(); ++k) { dir_at[k] = dat; dat += uint32_t(0x18 + pad4(dirs[k].name.size())); }
+        const uint32_t dirs_size = dat;
+        std::vector<std::vector<uint32_t>> file_at(dirs.size());
+        std::vector<std::vector<uint64_t>> file_off(dirs.size());
+        struct Piece { uint64_t idx; uint64_t offset; uint64_t size; };
+        std::vector<Piece> order;
+        uint32_t fat = 0;
+        uint64_t data_pos = 0;
+        size_t nfiles = 0;
+        for (size_t k = 0; k < dirs.size(); ++k) {
+            for (const auto& rf : dirs[k].files) {
+                data_pos = (data_pos + 15) & ~uint64_t{15};
+                file_at[k].push_back(fat);
+                file_off[k].push_back(data_pos);
+                order.push_back({rf.idx, data_pos, rf.size});
+                fat += uint32_t(0x20 + pad4(rf.name.size()));
+                data_pos += rf.size;
+                ++nfiles;
+            }
+        }
+        const uint32_t files_size = fat;
+        constexpr uint32_t kNone = 0xFFFFFFFFu;
+        std::vector<uint32_t> dir_hash(rom_buckets(uint32_t(dirs.size())), kNone);
+        std::vector<uint32_t> file_hash(rom_buckets(uint32_t(nfiles)), kNone);
+        std::vector<uint8_t> dir_table(dirs_size, 0), file_table(files_size, 0);
+        for (size_t k = 0; k < dirs.size(); ++k) {
+            const auto& d = dirs[k];
+            uint32_t sibling = kNone;
+            if (k) {
+                const auto& sibs = dirs[size_t(d.parent)].subs;
+                auto it = std::find(sibs.begin(), sibs.end(), int(k));
+                if (it + 1 != sibs.end()) sibling = dir_at[size_t(*(it + 1))];
+            }
+            const uint32_t parent_at = dir_at[size_t(d.parent)];
+            const uint32_t h = rom_hash(parent_at, d.name) % uint32_t(dir_hash.size());
+            uint8_t* e = dir_table.data() + dir_at[k];
+            wr32(e, parent_at);
+            wr32(e + 4, sibling);
+            wr32(e + 8, d.subs.empty() ? kNone : dir_at[size_t(d.subs[0])]);
+            wr32(e + 12, d.files.empty() ? kNone : file_at[k][0]);
+            wr32(e + 16, dir_hash[h]);
+            wr32(e + 20, uint32_t(d.name.size()));
+            if (!d.name.empty()) std::memcpy(e + 0x18, d.name.data(), d.name.size());
+            dir_hash[h] = dir_at[k];
+            for (size_t j = 0; j < d.files.size(); ++j) {
+                const auto& rf = d.files[j];
+                const uint32_t fh = rom_hash(dir_at[k], rf.name) % uint32_t(file_hash.size());
+                uint8_t* fe = file_table.data() + file_at[k][j];
+                wr32(fe, dir_at[k]);
+                wr32(fe + 4, j + 1 < d.files.size() ? file_at[k][j + 1] : kNone);
+                wr64(fe + 8, file_off[k][j]);
+                wr64(fe + 16, rf.size);
+                wr32(fe + 24, file_hash[fh]);
+                wr32(fe + 28, uint32_t(rf.name.size()));
+                if (!rf.name.empty()) std::memcpy(fe + 0x20, rf.name.data(), rf.name.size());
+                file_hash[fh] = file_at[k][j];
+            }
+        }
+        const uint64_t tables_at = (0x200 + data_pos + 15) & ~uint64_t{15};
+        std::vector<uint8_t> tparts[4];
+        tparts[0].resize(dir_hash.size() * 4);
+        for (size_t k = 0; k < dir_hash.size(); ++k) wr32(tparts[0].data() + 4 * k, dir_hash[k]);
+        tparts[1] = std::move(dir_table);
+        tparts[2].resize(file_hash.size() * 4);
+        for (size_t k = 0; k < file_hash.size(); ++k) wr32(tparts[2].data() + 4 * k, file_hash[k]);
+        tparts[3] = std::move(file_table);
+        std::vector<uint8_t> rhead(0x200, 0);
+        wr64(rhead.data(), 0x50);
+        uint64_t where = tables_at;
+        for (int k = 0; k < 4; ++k) {
+            wr64(rhead.data() + 8 + 16 * k, where);
+            wr64(rhead.data() + 16 + 16 * k, tparts[k].size());
+            where += tparts[k].size();
+        }
+        wr64(rhead.data() + 0x48, 0x200);
+        const uint64_t romfs_total_size = where;
+
+        uint64_t total_bytes = romfs_total_size;
+        for (const auto& [nm, fidx] : exefs_map) total_bytes += arch.file(fidx).size;
+        uint64_t done_bytes = 0, last_report = 0;
+
+        fs::remove_all(stage / "exefs", ec);
+        fs::remove(stage / "romfs.bin", ec);
+        fs::remove_all(stage / "romfs", ec);
+        fs::remove(stage / "info.txt", ec);
+        fs::create_directories(stage / "exefs", ec);
+        if (ec) { error = "Não foi possível criar pasta exefs/"; return false; }
+
+        std::vector<uint8_t> in_buf(256 * 1024), out_buf(512 * 1024);
+        std::unique_ptr<ZSTD_DCtx, decltype(&ZSTD_freeDCtx)> zctx(ZSTD_createDCtx(), ZSTD_freeDCtx);
+        if (!zctx) { error = "Falha ao alocar decodificador Zstd"; return false; }
+
+        auto stream_nup_file = [&](const archive_detail::File& f, std::FILE* out, const char* label) -> bool {
+            if (f.size == 0) return true;
+            if (f.codec == 0) {
+                if (f.stored != f.size) { error = "Tamanho inconsistente de arquivo no NUP"; return false; }
+                uint64_t pos = 0;
+                while (pos < f.size) {
+                    const size_t n = size_t(std::min<uint64_t>(in_buf.size(), f.size - pos));
+                    input.read(f.at + pos, in_buf.data(), n);
+                    if (std::fwrite(in_buf.data(), 1, n, out) != n) {
+                        error = "Falha ao gravar arquivo extraído do NUP (cartão cheio?)";
+                        return false;
+                    }
+                    pos += n;
+                    done_bytes += n;
+                    if (progress && total_bytes > 0 && (done_bytes - last_report >= (4u << 20) || done_bytes >= total_bytes)) {
+                        last_report = done_bytes;
+                        progress(fmt_progress(label, done_bytes, total_bytes, 0), std::min(1.0, double(done_bytes) / double(total_bytes)));
+                    }
+                }
+                return true;
+            }
+            if (f.codec == 1) {
+                ZSTD_DCtx_reset(zctx.get(), ZSTD_reset_session_only);
+                ZSTD_DCtx_setParameter(zctx.get(), ZSTD_d_windowLogMax, 26);
+                uint64_t pos = 0, produced = 0;
+                size_t rc = 1;
+                while (pos < f.stored) {
+                    const size_t n = size_t(std::min<uint64_t>(in_buf.size(), f.stored - pos));
+                    input.read(f.at + pos, in_buf.data(), n);
+                    pos += n;
+                    ZSTD_inBuffer zin{in_buf.data(), n, 0};
+                    while (zin.pos < zin.size) {
+                        ZSTD_outBuffer zout{out_buf.data(), out_buf.size(), 0};
+                        const size_t before = zin.pos;
+                        rc = ZSTD_decompressStream(zctx.get(), &zout, &zin);
+                        if (ZSTD_isError(rc)) {
+                            error = std::string("Erro Zstd no NUP: ") + ZSTD_getErrorName(rc);
+                            return false;
+                        }
+                        if (zout.pos > 0) {
+                            if (std::fwrite(out_buf.data(), 1, zout.pos, out) != zout.pos) {
+                                error = "Falha ao gravar arquivo descomprimido do NUP (cartão cheio?)";
+                                return false;
+                            }
+                            produced += zout.pos;
+                            done_bytes += zout.pos;
+                            if (progress && total_bytes > 0 && (done_bytes - last_report >= (4u << 20) || done_bytes >= total_bytes)) {
+                                last_report = done_bytes;
+                                progress(fmt_progress(label, done_bytes, total_bytes, 0), std::min(1.0, double(done_bytes) / double(total_bytes)));
+                            }
+                        }
+                        if (!zout.pos && before == zin.pos) { error = "Fluxo Zstd truncado no NUP"; return false; }
+                    }
+                }
+                if (rc != 0 || produced != f.size) { error = "Arquivo Zstd incompleto no NUP"; return false; }
+                return true;
+            }
+            error = "Codec não suportado no NUP";
+            return false;
+        };
+
+        if (progress) progress("Extraindo ExeFS do NUP…", 0.01);
+        for (const auto& [nm, fidx] : exefs_map) {
+            const auto fmeta = arch.file(fidx);
+            const fs::path dst = stage / "exefs" / nm;
+            std::FILE* fp = std::fopen(dst.string().c_str(), "wb");
+            if (!fp) { error = "Não foi possível criar exefs/" + nm; return false; }
+            const bool ok = stream_nup_file(fmeta, fp, "Extraindo ExeFS");
+            if (std::fclose(fp) != 0 || !ok) return false;
+        }
+        static const char* const kStubMods[] = {
+            "rtld", "main", "subsdk0", "subsdk1", "subsdk2", "subsdk3",
+            "subsdk4", "subsdk5", "subsdk6", "subsdk7", "subsdk8", "subsdk9", "sdk"
+        };
+        for (const char* m : kStubMods) {
+            if (!fs::exists(stage / "exefs" / m, ec)) {
+                std::FILE* sf = std::fopen((stage / "exefs" / (std::string(m) + ".stub")).string().c_str(), "wb");
+                if (sf) std::fclose(sf);
+            }
+        }
+
+        info = Sw1ExtractInfo{};
+        info.title_id = pkg.title;
+        info.kind = 1;
+        {
+            std::ifstream nf(stage / "exefs" / "main.npdm", std::ios::binary);
+            if (nf) {
+                std::vector<uint8_t> npdm((std::istreambuf_iterator<char>(nf)), std::istreambuf_iterator<char>());
+                parse_npdm_bytes(npdm.data(), npdm.size(), info);
+            }
+        }
+
+        if (!order.empty()) {
+            const fs::path rpath = stage / "romfs.bin";
+            std::FILE* rf = std::fopen(rpath.string().c_str(), "wb");
+            if (!rf) { error = "Não foi possível criar romfs.bin"; return false; }
+            bool ok = std::fwrite(rhead.data(), 1, rhead.size(), rf) == rhead.size();
+            uint64_t cur = 0;
+            static const uint8_t kZeros[64]{};
+            for (const auto& pc : order) {
+                if (!ok) break;
+                uint64_t gap = pc.offset - cur;
+                while (gap > 0 && ok) {
+                    const size_t w = size_t(std::min<uint64_t>(gap, sizeof(kZeros)));
+                    ok = std::fwrite(kZeros, 1, w, rf) == w;
+                    gap -= w;
+                }
+                if (ok) ok = stream_nup_file(arch.file(pc.idx), rf, "Extraindo RomFS");
+                cur = pc.offset + pc.size;
+            }
+            if (ok) {
+                uint64_t pad = tables_at - 0x200 - data_pos;
+                while (pad > 0 && ok) {
+                    const size_t w = size_t(std::min<uint64_t>(pad, sizeof(kZeros)));
+                    ok = std::fwrite(kZeros, 1, w, rf) == w;
+                    pad -= w;
+                }
+                for (int k = 0; k < 4 && ok; ++k) {
+                    if (!tparts[k].empty()) ok = std::fwrite(tparts[k].data(), 1, tparts[k].size(), rf) == tparts[k].size();
+                }
+            }
+            if (std::fclose(rf) != 0 || !ok) {
+                if (error.empty()) error = "Falha ao gravar romfs.bin (cartão FAT32 com limite de 4 GB ou sem espaço?)";
+                fs::remove(rpath, ec);
+                return false;
+            }
+        }
+
+        if (!write_info_txt(stage / "info.txt", info)) {
+            error = "Não foi possível gravar info.txt";
+            return false;
+        }
+        if (progress) progress("Extração concluída", 1.0);
+        return true;
+    } catch (const std::exception& e) {
+        error = e.what();
+        return false;
     }
 }
 

@@ -72,7 +72,9 @@ void work(void* arg){
             nx2link::install_update(job.manifest,NX2LINK_VERSION,job.executable,fetch,[&](const std::string& step,double fraction){if(job.cancel.load())throw std::runtime_error(job.tr("Atualização cancelada; aplicativo atual preservado","Update canceled; current application preserved"));job.status(step);job.fraction.store(float(fraction));},channel);job.result=job.tr("Atualização verificada e instalada. Reabra o aplicativo.","Update verified and installed. Reopen the application.");
         }else if(job.request.action==nlauncher::Action::Probe){job.status(job.tr("Testando o carregador da sessão ativa…","Testing the active session loader…"));job.result=nx2link::run_loader_probe();}
         else if(job.request.action==nlauncher::Action::LaunchSw1||
-                (job.request.action==nlauncher::Action::Prepare&&(job.request.path.empty()||nx2link::detect_container_kind(job.request.path)!=nx2link::ContainerKind::Nup))){
+                (job.request.action==nlauncher::Action::Prepare&&(job.request.path.empty()||
+                 nx2link::detect_container_kind(job.request.path)!=nx2link::ContainerKind::Nup||
+                 (job.request.id.size()>=2&&job.request.id[0]=='0'&&job.request.id[1]=='1')))){
             if(lfs_in_place()){
                 char rmsg[384]{};
                 lfs_put_back(rmsg,sizeof rmsg);
@@ -92,6 +94,25 @@ void work(void* arg){
                 job.sw1_name=job.request.title.empty()?tid:job.request.title;
                 if(!nx2link::read_extracted_sw1_info(std::filesystem::u8path(job.sw1_home),job.sw1_info))
                     throw std::runtime_error(job.tr("Pasta extraída do jogo não encontrada ou incompleta.","Extracted game folder missing or incomplete."));
+            }else if(nx2link::detect_container_kind(job.request.path)==nx2link::ContainerKind::Nup){
+                nx2link::Input input{std::filesystem::u8path(Flow::OnCard(job.request.path))};
+                if(tid.empty()){
+                    auto inv=nx2link::inspect(input);
+                    uint64_t btid=0;
+                    for(const auto& p:inv.packages)if(p.kind<=1){btid=p.title;if(p.kind==0)break;}
+                    if(!btid)throw std::runtime_error(job.tr("Title ID indisponível no NUP","Title ID unavailable in NUP"));
+                    char hex[20];std::snprintf(hex,sizeof hex,"%016llx",static_cast<unsigned long long>(btid));tid=hex;
+                }
+                job.sw1_data="sdmc:/switch/n-launcher/"+tid;
+                job.sw1_home=job.sw1_data+"/game";
+                job.sw1_saves=job.sw1_data+"/lfs-save";
+                job.sw1_name=job.request.title.empty()?tid:job.request.title;
+                std::string eerr;
+                if(!nx2link::extract_nup_for_layered(input,std::filesystem::u8path(job.sw1_home),job.sw1_info,
+                    [&](const std::string& step,double frac){
+                        if(job.cancel.load())throw std::runtime_error(job.tr("Extração cancelada. O arquivo original foi preservado.","Extraction canceled. The original file was preserved."));
+                        job.status(step);job.fraction.store(float(frac));
+                    },eerr,!launch_after))throw std::runtime_error(eerr);
             }else{
                 nx2link::KeySet keys;std::string kpath,kerr;
                 if(!nx2link::load_default_prod_keys("sdmc:",keys,kpath,kerr))throw std::runtime_error(kerr);

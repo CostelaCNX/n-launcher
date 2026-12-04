@@ -60,6 +60,12 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
                              Sw1ExtractInfo& info, const Sw1Progress& progress, std::string& error,
                              const Input* update_input = nullptr, bool force_reextract = false);
 
+// Extracts a single or split (00, 01, ...) 01... NUP (Switch 1 or nvdrv-based Switch 2 Edition) into out_dir
+// (exefs/ + stubs + romfs.bin + info.txt) for LayeredFS launching. Does not require prod.keys.
+bool extract_nup_for_layered(const Input& input, const std::filesystem::path& out_dir,
+                             Sw1ExtractInfo& info, const Sw1Progress& progress, std::string& error,
+                             bool force_reextract = false);
+
 // Reads an already-extracted game folder (info.txt + main.npdm fallback for NPDM requirements).
 bool read_extracted_sw1_info(const std::filesystem::path& game_dir, Sw1ExtractInfo& info);
 // Human-readable one-line summary of donor requirements for the Donor Picker UI.
