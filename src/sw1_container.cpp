@@ -10,6 +10,10 @@
 #include <sstream>
 #ifdef __SWITCH2__
 #include "archive.hpp"
+#include <chrono>
+#include <condition_variable>
+#include <deque>
+#include <mutex>
 #include <switch.h>
 #include <zstd.h>
 #endif
@@ -729,6 +733,7 @@ struct CachedReader {
                 handles[idx] = std::fopen(part.path.c_str(), "rb");
 #endif
                 if (!handles[idx]) throw std::runtime_error("Cannot open input part");
+                std::setvbuf(handles[idx], nullptr, _IOFBF, 256u << 10);
             }
 #ifdef _WIN32
             if (_fseeki64(handles[idx], static_cast<long long>(local), SEEK_SET) != 0)
@@ -1929,9 +1934,25 @@ bool extract_nup_for_layered(const Input& input, const std::filesystem::path& ou
         if (ec) { error = "Não foi possível criar pasta exefs/"; return false; }
 
         CachedReader reader(input);
-        std::vector<uint8_t> in_buf(2u << 20), out_buf(2u << 20);
+        std::vector<uint8_t> in_buf(4u << 20), out_buf(2u << 20);
         std::unique_ptr<ZSTD_DCtx, decltype(&ZSTD_freeDCtx)> zctx(ZSTD_createDCtx(), ZSTD_freeDCtx);
         if (!zctx) { error = "Falha ao alocar decodificador Zstd"; return false; }
+
+        const auto t_start = std::chrono::steady_clock::now();
+        auto report_progress = [&](const char* label) {
+            if (!progress || total_bytes == 0) return;
+            if (done_bytes < total_bytes && done_bytes - last_report < (16u << 20)) return;
+            last_report = done_bytes;
+            std::string msg = fmt_progress(label, done_bytes, total_bytes, 0);
+            const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
+            if (secs >= 0.5 && done_bytes > 0) {
+                const double mbps = (double(done_bytes) / double(1u << 20)) / secs;
+                char spd[32];
+                std::snprintf(spd, sizeof(spd), " · %.1f MB/s", mbps);
+                msg += spd;
+            }
+            progress(msg, std::min(1.0, double(done_bytes) / double(total_bytes)));
+        };
 
         auto stream_nup_file = [&](const archive_detail::File& f, std::FILE* out, const char* label) -> bool {
             if (f.size == 0) return true;
@@ -1947,10 +1968,7 @@ bool extract_nup_for_layered(const Input& input, const std::filesystem::path& ou
                     }
                     pos += n;
                     done_bytes += n;
-                    if (progress && total_bytes > 0 && (done_bytes - last_report >= (16u << 20) || done_bytes >= total_bytes)) {
-                        last_report = done_bytes;
-                        progress(fmt_progress(label, done_bytes, total_bytes, 0), std::min(1.0, double(done_bytes) / double(total_bytes)));
-                    }
+                    report_progress(label);
                 }
                 return true;
             }
@@ -1979,10 +1997,7 @@ bool extract_nup_for_layered(const Input& input, const std::filesystem::path& ou
                             }
                             produced += zout.pos;
                             done_bytes += zout.pos;
-                            if (progress && total_bytes > 0 && (done_bytes - last_report >= (16u << 20) || done_bytes >= total_bytes)) {
-                                last_report = done_bytes;
-                                progress(fmt_progress(label, done_bytes, total_bytes, 0), std::min(1.0, double(done_bytes) / double(total_bytes)));
-                            }
+                            report_progress(label);
                         }
                         if (!zout.pos && before == zin.pos) { error = "Fluxo Zstd truncado no NUP"; return false; }
                     }
@@ -2026,37 +2041,264 @@ bool extract_nup_for_layered(const Input& input, const std::filesystem::path& ou
         }
 
         if (!order.empty()) {
+            // Release exefs scratch buffer before allocating async RomFS ring pool
+            std::vector<uint8_t>().swap(out_buf);
+
+            struct NupAsyncWriter {
+                static constexpr size_t kChunkSize = 4u << 20;
+                static constexpr size_t kPoolCount = 4;
+
+                std::FILE* fp = nullptr;
+                Thread thread{};
+                bool started = false;
+                std::mutex mtx;
+                std::condition_variable cv_free;
+                std::condition_variable cv_ready;
+                std::vector<std::vector<uint8_t>> pool;
+                std::deque<size_t> free_q;
+                std::deque<std::pair<size_t, size_t>> ready_q;
+                bool eof = false;
+                bool abort_flag = false;
+                bool write_failed = false;
+                size_t cur_idx = kPoolCount;
+                size_t cur_pos = 0;
+
+                explicit NupAsyncWriter(std::FILE* out) : fp(out), pool(kPoolCount) {
+                    for (size_t i = 0; i < kPoolCount; ++i) {
+                        pool[i].resize(kChunkSize);
+                        free_q.push_back(i);
+                    }
+                    if (R_SUCCEEDED(threadCreate(&thread, &NupAsyncWriter::entry, this, nullptr, 0x20000, 0x2c, -2))) {
+                        if (R_SUCCEEDED(threadStart(&thread))) started = true;
+                        else threadClose(&thread);
+                    }
+                }
+                ~NupAsyncWriter() { stop_and_join(true); }
+
+                static void entry(void* arg) { static_cast<NupAsyncWriter*>(arg)->run(); }
+
+                void run() {
+                    for (;;) {
+                        std::pair<size_t, size_t> item{};
+                        {
+                            std::unique_lock<std::mutex> lk(mtx);
+                            cv_ready.wait(lk, [&] { return !ready_q.empty() || eof || abort_flag; });
+                            if (abort_flag || (ready_q.empty() && eof)) break;
+                            item = ready_q.front();
+                            ready_q.pop_front();
+                        }
+                        const bool ok = (item.second == 0) ||
+                                        (std::fwrite(pool[item.first].data(), 1, item.second, fp) == item.second);
+                        {
+                            std::lock_guard<std::mutex> lk(mtx);
+                            if (!ok) write_failed = true;
+                            free_q.push_back(item.first);
+                        }
+                        cv_free.notify_one();
+                        if (!ok) break;
+                    }
+                }
+
+                bool acquire_cur() {
+                    if (cur_idx < kPoolCount) return true;
+                    if (!started) { cur_idx = 0; cur_pos = 0; return !write_failed; }
+                    std::unique_lock<std::mutex> lk(mtx);
+                    cv_free.wait(lk, [&] { return !free_q.empty() || write_failed || abort_flag; });
+                    if (write_failed || abort_flag) return false;
+                    cur_idx = free_q.front();
+                    free_q.pop_front();
+                    cur_pos = 0;
+                    return true;
+                }
+
+                bool flush_cur() {
+                    if (cur_idx >= kPoolCount || cur_pos == 0) return !write_failed;
+                    if (!started) {
+                        const bool ok = (std::fwrite(pool[cur_idx].data(), 1, cur_pos, fp) == cur_pos);
+                        cur_pos = 0;
+                        if (!ok) write_failed = true;
+                        return ok;
+                    }
+                    {
+                        std::lock_guard<std::mutex> lk(mtx);
+                        if (write_failed || abort_flag) return false;
+                        ready_q.push_back({cur_idx, cur_pos});
+                    }
+                    cur_idx = kPoolCount;
+                    cur_pos = 0;
+                    cv_ready.notify_one();
+                    return true;
+                }
+
+                bool writable_span(uint8_t*& ptr, size_t& avail) {
+                    if (!acquire_cur()) return false;
+                    if (cur_pos >= kChunkSize) {
+                        if (!flush_cur() || !acquire_cur()) return false;
+                    }
+                    ptr = pool[cur_idx].data() + cur_pos;
+                    avail = kChunkSize - cur_pos;
+                    return true;
+                }
+
+                bool commit(size_t n) {
+                    cur_pos += n;
+                    return (cur_pos >= kChunkSize) ? flush_cur() : true;
+                }
+
+                bool write(const void* data, size_t len) {
+                    const auto* src = static_cast<const uint8_t*>(data);
+                    while (len > 0) {
+                        uint8_t* dst = nullptr;
+                        size_t avail = 0;
+                        if (!writable_span(dst, avail)) return false;
+                        const size_t take = std::min(len, avail);
+                        std::memcpy(dst, src, take);
+                        src += take;
+                        len -= take;
+                        if (!commit(take)) return false;
+                    }
+                    return true;
+                }
+
+                bool finish() {
+                    if (!flush_cur()) { stop_and_join(true); return false; }
+                    stop_and_join(false);
+                    return !write_failed;
+                }
+
+                void stop_and_join(bool abort_now) {
+                    if (!started) return;
+                    {
+                        std::lock_guard<std::mutex> lk(mtx);
+                        if (abort_now) abort_flag = true;
+                        else eof = true;
+                    }
+                    cv_ready.notify_all();
+                    cv_free.notify_all();
+                    threadWaitForExit(&thread);
+                    threadClose(&thread);
+                    started = false;
+                }
+            };
+
+            struct FileGuard {
+                std::FILE* fp = nullptr;
+                ~FileGuard() { if (fp) std::fclose(fp); }
+                bool close() {
+                    if (!fp) return true;
+                    const int r = std::fclose(fp);
+                    fp = nullptr;
+                    return r == 0;
+                }
+            };
+
             const fs::path rpath = stage / "romfs.bin";
-            std::FILE* rf = std::fopen(rpath.string().c_str(), "wb");
-            if (!rf) { error = "Não foi possível criar romfs.bin"; return false; }
-            std::vector<char> rf_vbuf(2u << 20);
-            std::setvbuf(rf, rf_vbuf.data(), _IOFBF, rf_vbuf.size());
-            bool ok = std::fwrite(rhead.data(), 1, rhead.size(), rf) == rhead.size();
-            uint64_t cur = 0;
-            static const uint8_t kZeros[64]{};
-            for (const auto& pc : order) {
-                if (!ok) break;
-                uint64_t gap = pc.offset - cur;
-                while (gap > 0 && ok) {
-                    const size_t w = size_t(std::min<uint64_t>(gap, sizeof(kZeros)));
-                    ok = std::fwrite(kZeros, 1, w, rf) == w;
-                    gap -= w;
+            FileGuard rf{std::fopen(rpath.string().c_str(), "wb")};
+            if (!rf.fp) { error = "Não foi possível criar romfs.bin"; return false; }
+            std::setvbuf(rf.fp, nullptr, _IONBF, 0);
+
+            bool ok = false;
+            try {
+                NupAsyncWriter writer(rf.fp);
+                auto stream_romfs_file = [&](const archive_detail::File& f) -> bool {
+                    if (f.size == 0) return true;
+                    if (f.codec == 0) {
+                        if (f.stored != f.size) { error = "Tamanho inconsistente de arquivo no NUP"; return false; }
+                        uint64_t pos = 0;
+                        while (pos < f.size) {
+                            uint8_t* dst = nullptr;
+                            size_t avail = 0;
+                            if (!writer.writable_span(dst, avail)) {
+                                error = "Falha ao gravar romfs.bin (cartão cheio?)";
+                                return false;
+                            }
+                            const size_t n = size_t(std::min<uint64_t>(avail, f.size - pos));
+                            reader.read(f.at + pos, dst, n);
+                            if (!writer.commit(n)) {
+                                error = "Falha ao gravar romfs.bin (cartão cheio?)";
+                                return false;
+                            }
+                            pos += n;
+                            done_bytes += n;
+                            report_progress("Extraindo RomFS");
+                        }
+                        return true;
+                    }
+                    if (f.codec == 1) {
+                        ZSTD_DCtx_reset(zctx.get(), ZSTD_reset_session_only);
+                        ZSTD_DCtx_setParameter(zctx.get(), ZSTD_d_windowLogMax, 26);
+                        uint64_t pos = 0, produced = 0;
+                        size_t rc = 1;
+                        while (pos < f.stored) {
+                            const size_t n = size_t(std::min<uint64_t>(in_buf.size(), f.stored - pos));
+                            reader.read(f.at + pos, in_buf.data(), n);
+                            pos += n;
+                            ZSTD_inBuffer zin{in_buf.data(), n, 0};
+                            while (zin.pos < zin.size) {
+                                uint8_t* dst = nullptr;
+                                size_t avail = 0;
+                                if (!writer.writable_span(dst, avail)) {
+                                    error = "Falha ao gravar romfs.bin descomprimido (cartão cheio?)";
+                                    return false;
+                                }
+                                ZSTD_outBuffer zout{dst, avail, 0};
+                                const size_t before = zin.pos;
+                                rc = ZSTD_decompressStream(zctx.get(), &zout, &zin);
+                                if (ZSTD_isError(rc)) {
+                                    error = std::string("Erro Zstd no NUP: ") + ZSTD_getErrorName(rc);
+                                    return false;
+                                }
+                                if (zout.pos > 0) {
+                                    if (!writer.commit(zout.pos)) {
+                                        error = "Falha ao gravar romfs.bin descomprimido (cartão cheio?)";
+                                        return false;
+                                    }
+                                    produced += zout.pos;
+                                    done_bytes += zout.pos;
+                                    report_progress("Extraindo RomFS");
+                                }
+                                if (!zout.pos && before == zin.pos) { error = "Fluxo Zstd truncado no NUP"; return false; }
+                            }
+                        }
+                        if (rc != 0 || produced != f.size) { error = "Arquivo Zstd incompleto no NUP"; return false; }
+                        return true;
+                    }
+                    error = "Codec não suportado no NUP";
+                    return false;
+                };
+
+                ok = writer.write(rhead.data(), rhead.size());
+                uint64_t cur = 0;
+                static const uint8_t kZeros[64]{};
+                for (const auto& pc : order) {
+                    if (!ok) break;
+                    uint64_t gap = pc.offset - cur;
+                    while (gap > 0 && ok) {
+                        const size_t w = size_t(std::min<uint64_t>(gap, sizeof(kZeros)));
+                        ok = writer.write(kZeros, w);
+                        gap -= w;
+                    }
+                    if (ok) ok = stream_romfs_file(arch.file(pc.idx));
+                    cur = pc.offset + pc.size;
                 }
-                if (ok) ok = stream_nup_file(arch.file(pc.idx), rf, "Extraindo RomFS");
-                cur = pc.offset + pc.size;
+                if (ok) {
+                    uint64_t pad = tables_at - 0x200 - data_pos;
+                    while (pad > 0 && ok) {
+                        const size_t w = size_t(std::min<uint64_t>(pad, sizeof(kZeros)));
+                        ok = writer.write(kZeros, w);
+                        pad -= w;
+                    }
+                    for (int k = 0; k < 4 && ok; ++k) {
+                        if (!tparts[k].empty()) ok = writer.write(tparts[k].data(), tparts[k].size());
+                    }
+                }
+                if (ok) ok = writer.finish();
+            } catch (...) {
+                rf.close();
+                fs::remove(rpath, ec);
+                throw;
             }
-            if (ok) {
-                uint64_t pad = tables_at - 0x200 - data_pos;
-                while (pad > 0 && ok) {
-                    const size_t w = size_t(std::min<uint64_t>(pad, sizeof(kZeros)));
-                    ok = std::fwrite(kZeros, 1, w, rf) == w;
-                    pad -= w;
-                }
-                for (int k = 0; k < 4 && ok; ++k) {
-                    if (!tparts[k].empty()) ok = std::fwrite(tparts[k].data(), 1, tparts[k].size(), rf) == tparts[k].size();
-                }
-            }
-            if (std::fclose(rf) != 0 || !ok) {
+            if (!rf.close() || !ok) {
                 if (error.empty()) error = "Falha ao gravar romfs.bin (cartão FAT32 com limite de 4 GB ou sem espaço?)";
                 fs::remove(rpath, ec);
                 return false;

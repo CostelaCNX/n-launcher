@@ -27,9 +27,9 @@ Validation results apply to the specific titles, host/donor titles, and versions
 | **Kirby and the Forgotten Land (Nintendo Switch 2 Edition)** | NUP | Not working yet | 0.0.27 | Community-reported black screen on launch (tested over *Hollow Knight: Silksong – Switch 2 Edition*). |
 | **Mario Kart World** | Split NUP | Not working yet (host-limited) | 0.0.17 | Initializes CPU, audio, shaders and NVN buffers, but requires a host title with at least **192 MB Remote Memory** and **64 MB System Resource** (aborts on 48–64 MB hosts). |
 
-## Switch 1 (NSP / XCI / NSZ — Experimental LayeredFS)
+## Switch 1 (NSP / XCI / NSZ / SW1 NUP — Experimental LayeredFS)
 
-Requires **kaiHEN `20261201.1` or newer** (recommended for `romfs.replace`, `main.npdm` overrides, `standin.nso`, and direct SD card saves; `20261128.1` minimum), `/switch/prod.keys`, and a compatible Switch 1 donor title.
+Requires **kaiHEN `20261201.1` or newer** (recommended for `romfs.replace`, `main.npdm` overrides, `standin.nso`, and direct SD card saves; `20261128.1` minimum), `/switch/prod.keys` (for `.nsp` / `.xci` / `.nsz`; not needed for `01...` `.nup` dumps), and a compatible Switch 1 donor title.
 
 > [!IMPORTANT]
 > **Always reopen N Launcher after closing a Switch 1 (LayeredFS) game** before launching the donor host title directly from HOME, so N Launcher restores the donor's original files and original save data.
@@ -44,6 +44,7 @@ Requires **kaiHEN `20261201.1` or newer** (recommended for `romfs.replace`, `mai
 | **Pokémon Brilliant Diamond** | SW1 · NSP (LayeredFS) | Working | 0.0.29 | Validated on console with **kaiHEN `20261201.1`** using **Pokémon Legends: Arceus** as donor host (`romfs.replace` + `standin.nso`; direct SD card saving validated with donor save preserved intact). |
 | **The Legend of Zelda: Breath of the Wild** | SW1 · NSP (LayeredFS) | Working | 0.0.30 | Validated on console with **kaiHEN `20261201.1`** (`nx2-flow v0.6.4` fixed `standin.nso`) using **Pokémon Legends: Arceus** as donor host. |
 | **Another Eden Begins** | SW1 · NSP (LayeredFS) | Working | 0.0.31 | Validated on console with **kaiHEN `20261201.1`** using **Pokémon Legends: Arceus** as donor host. |
+| **Metroid Prime 4: Beyond (Nintendo Switch 2 Edition)** | SW1 · Split NUP (LayeredFS) | Working | 0.0.32 | Validated on console (`010019a01e2f2000` Switch 1 binary packaged as `.nup`): auto-routed to LayeredFS extraction (`exefs/` + `romfs.bin`) and boots cleanly over a 64-bit Switch 1 donor on **kaiHEN `20261201.1`**. |
 | **Super Mario Party Jamboree** | SW1 · NSP (LayeredFS) | Not working yet | 0.0.23 | Extracts cleanly (`SysRes 16 MB`, `30 MB` save), but crashes on *Pokémon Sword*, *Pokémon Legends: Arceus*, and *Pokémon: Let's Go, Pikachu!*. |
 | **Pokémon Legends: Z-A (Switch 1)** | SW1 · NSP (LayeredFS) | Not working yet | 0.0.23 | Extracts cleanly (`SysRes 16 MB`), but crashes on *Pokémon Sword* and *Pokémon Legends: Arceus*. |
 | **1-2-Switch** | SW1 · NSP (LayeredFS) | Not working yet (donor-limited) | 0.0.23 | Extracts cleanly, but `main.npdm` requires a legacy 64-bit **`aspace=1` (36-bit / 2017)** Switch 1 donor; crashes on *Pokémon Sword* and *Let's Go, Pikachu!*. |
