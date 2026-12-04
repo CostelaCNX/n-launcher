@@ -1928,7 +1928,8 @@ bool extract_nup_for_layered(const Input& input, const std::filesystem::path& ou
         fs::create_directories(stage / "exefs", ec);
         if (ec) { error = "Não foi possível criar pasta exefs/"; return false; }
 
-        std::vector<uint8_t> in_buf(256 * 1024), out_buf(512 * 1024);
+        CachedReader reader(input);
+        std::vector<uint8_t> in_buf(2u << 20), out_buf(2u << 20);
         std::unique_ptr<ZSTD_DCtx, decltype(&ZSTD_freeDCtx)> zctx(ZSTD_createDCtx(), ZSTD_freeDCtx);
         if (!zctx) { error = "Falha ao alocar decodificador Zstd"; return false; }
 
@@ -1939,14 +1940,14 @@ bool extract_nup_for_layered(const Input& input, const std::filesystem::path& ou
                 uint64_t pos = 0;
                 while (pos < f.size) {
                     const size_t n = size_t(std::min<uint64_t>(in_buf.size(), f.size - pos));
-                    input.read(f.at + pos, in_buf.data(), n);
+                    reader.read(f.at + pos, in_buf.data(), n);
                     if (std::fwrite(in_buf.data(), 1, n, out) != n) {
                         error = "Falha ao gravar arquivo extraído do NUP (cartão cheio?)";
                         return false;
                     }
                     pos += n;
                     done_bytes += n;
-                    if (progress && total_bytes > 0 && (done_bytes - last_report >= (4u << 20) || done_bytes >= total_bytes)) {
+                    if (progress && total_bytes > 0 && (done_bytes - last_report >= (16u << 20) || done_bytes >= total_bytes)) {
                         last_report = done_bytes;
                         progress(fmt_progress(label, done_bytes, total_bytes, 0), std::min(1.0, double(done_bytes) / double(total_bytes)));
                     }
@@ -1960,7 +1961,7 @@ bool extract_nup_for_layered(const Input& input, const std::filesystem::path& ou
                 size_t rc = 1;
                 while (pos < f.stored) {
                     const size_t n = size_t(std::min<uint64_t>(in_buf.size(), f.stored - pos));
-                    input.read(f.at + pos, in_buf.data(), n);
+                    reader.read(f.at + pos, in_buf.data(), n);
                     pos += n;
                     ZSTD_inBuffer zin{in_buf.data(), n, 0};
                     while (zin.pos < zin.size) {
@@ -1978,7 +1979,7 @@ bool extract_nup_for_layered(const Input& input, const std::filesystem::path& ou
                             }
                             produced += zout.pos;
                             done_bytes += zout.pos;
-                            if (progress && total_bytes > 0 && (done_bytes - last_report >= (4u << 20) || done_bytes >= total_bytes)) {
+                            if (progress && total_bytes > 0 && (done_bytes - last_report >= (16u << 20) || done_bytes >= total_bytes)) {
                                 last_report = done_bytes;
                                 progress(fmt_progress(label, done_bytes, total_bytes, 0), std::min(1.0, double(done_bytes) / double(total_bytes)));
                             }
@@ -2028,6 +2029,8 @@ bool extract_nup_for_layered(const Input& input, const std::filesystem::path& ou
             const fs::path rpath = stage / "romfs.bin";
             std::FILE* rf = std::fopen(rpath.string().c_str(), "wb");
             if (!rf) { error = "Não foi possível criar romfs.bin"; return false; }
+            std::vector<char> rf_vbuf(2u << 20);
+            std::setvbuf(rf, rf_vbuf.data(), _IOFBF, rf_vbuf.size());
             bool ok = std::fwrite(rhead.data(), 1, rhead.size(), rf) == rhead.size();
             uint64_t cur = 0;
             static const uint8_t kZeros[64]{};
