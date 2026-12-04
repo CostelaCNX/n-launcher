@@ -738,7 +738,7 @@ void Menu::draw(Canvas& c){
             for(int i=first;i<std::min(first+6,int(mod_entries.size()));++i){
                 int y=232+(i-first)*47;
                 const auto& m=mod_entries[i];
-                const std::string label=(m.enabled?"[✓] ":"[ ] ")+(m.name=="."?std::string(tr("Mods (pasta raiz)","Mods (root folder)")):m.name);
+                const std::string label=(m.enabled?"[X] ":"[ ] ")+(m.name=="."?std::string(tr("Mods (pasta raiz)","Mods (root folder)")):m.name);
                 c.FillRoundRect(265,y,750,41,8,i==mods_cursor?MakeColor(36,72,69):bg);
                 text(c,284,y+27,fit(label,710,18),18,i==mods_cursor?accent:(m.enabled?white:muted));
             }
