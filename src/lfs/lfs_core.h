@@ -435,6 +435,8 @@ static int mods_in(const char *home, const char *at, int by_path) {
 // game_gpu: the game's graphics memory (the header's word 0x10, a native Switch 2 title's: its limit of memory for the GPU).
 // It is raised to the game's only when the title has one of its own: a title with none (a Switch game's) gets the console's
 // own amount, which a number written here could make smaller.
+// (the graphics memory the game's options force, in bytes: written as it is, whatever the title's and the game's. 0: not forced)
+static u32 lfs_gpu_forced;
 static int npdm_made(const char *at, u64 donor, u64 run, u32 game_srs, u32 game_stack, int game_flags, u32 game_gpu) {
     static u8 d[0x10000];
     char p[128], to[300];
@@ -456,7 +458,8 @@ static int npdm_made(const char *at, u64 donor, u64 run, u32 game_srs, u32 game_
     }
     u32 srs, stack, gpu;
     memcpy(&srs, d + 0x14, 4), memcpy(&stack, d + 0x1C, 4), memcpy(&gpu, d + 0x10, 4);
-    const u32 want_gpu = gpu && game_gpu > gpu ? game_gpu : gpu;
+    // (the game's options may force it: lfs_gpu_forced, any number, smaller than the title's too)
+    const u32 want_gpu = lfs_gpu_forced ? lfs_gpu_forced : gpu && game_gpu > gpu ? game_gpu : gpu;
     const u32 want_srs = game_srs > srs ? game_srs : srs, want_stack = game_stack > stack ? game_stack : stack;
     const int bits = game_flags >= 0 && !(game_flags & 1) && (d[0x0C] & 1);
     if (bits) {
@@ -469,7 +472,8 @@ static int npdm_made(const char *at, u64 donor, u64 run, u32 game_srs, u32 game_
         return !want32 || !(d[0x0C] & 1);
     }
     memcpy(d + 0x14, &want_srs, 4), memcpy(d + 0x1C, &want_stack, 4), memcpy(d + 0x10, &want_gpu, 4);
-    if (want_gpu != gpu) say("main.npdm: graphics memory made the game's, %u MB (the title's %u)\n", want_gpu >> 20, gpu >> 20);
+    if (want_gpu != gpu) say("main.npdm: graphics memory %s, %u MB (the title's %u)\n", lfs_gpu_forced ? "forced by the game's options" : "made the game's",
+                             want_gpu >> 20, gpu >> 20);
     // (a main.npdm of the game's own in its code (nx2-flow's games have one; kaiHEN serves it only when it is the title's) set
     // aside as main.npdm.game.nx2, and given back at Put back)
     char own[300], aside_own[300];

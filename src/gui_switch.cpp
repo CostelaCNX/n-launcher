@@ -248,6 +248,10 @@ int main(int argc,char** argv){
                         }
                         if(dcfg["standin"]=="0"){lg.standin=0;lg.sdsaves=0;}
                         else if(dcfg["sd_saves"]=="0")lg.sdsaves=0;
+                        if(!dcfg["gpu_mb"].empty()){
+                            const unsigned long gm=std::strtoul(dcfg["gpu_mb"].c_str(),nullptr,10);
+                            if(gm>=32&&gm<=512)lg.gpu_mb=static_cast<unsigned>(gm);
+                        }
                     }
                     char lmsg[512]{};
                     const int lrc=lfs_launch(&lg,lmsg,sizeof lmsg);

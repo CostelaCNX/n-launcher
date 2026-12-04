@@ -935,10 +935,14 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s) {
         FILE *mark = fopen(name, "w");
         if (!mark || fclose(mark)) say("romfs.replace couldn't be made: kaiHEN 20261201 lays romfs.bin over the title's files\n");
     }
-    // (kaiHEN 20261201: the title's main.npdm with the game's system resource size and stack, and the service stand-in; for a
+    // (kaiHEN 20261201 serves a main.npdm in exefs/ with the title's own ACID and ACI0 in its own place too: there, the title's with
+    // the game's system resource size, stack and graphics memory where they are larger, as in another title's place.)
+    lfs_gpu_forced = G->gpu_mb ? (u32)G->gpu_mb << 20 : 0;
+    if (is_self(donor) && is_dir(ex)) npdm_made(at, donor, folder_of(folder_id), game_srs, game_stack, -1, game_gpu);
+    // (kaiHEN 20261201: the title's main.npdm with the game's system resource size, stack and graphics memory, and the service stand-in; for a
     // title other than the game itself. lfs_core.h)
     if (!is_self(donor) && is_dir(ex)) {
-        if (!npdm_made(at, donor, folder_of(folder_id), game_srs, game_stack, G->kind == 4 ? game_flags_for(donor) : -1, 0 /* (game_gpu: not until it is tried with a game) */) && !is_32bit(donor)) {
+        if (!npdm_made(at, donor, folder_of(folder_id), game_srs, game_stack, G->kind == 4 ? game_flags_for(donor) : -1, game_gpu) && !is_32bit(donor)) {
             say("a 32-bit game in a 64-bit title's place needs the title's main.npdm made 32-bit, and it couldn't be: nothing started\n");
             snprintf(move_why, sizeof move_why, "it is a 32-bit game, and the title's main.npdm couldn't be made 32-bit");
             flow_put_back();

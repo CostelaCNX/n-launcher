@@ -355,8 +355,9 @@ Request Menu::update(Keys k){
     }
     if(screen==Screen::Options){
         if(k.b){screen=Screen::Library;return {};}
+        const int max_row=(!games.empty()&&games[selected].is_switch1)?6:5;
         if(k.up&&cursor>0)--cursor;
-        if(k.down&&cursor<5)++cursor;
+        if(k.down&&cursor<max_row)++cursor;
         if(k.a){
             const auto& g=games[selected];
             if(g.is_switch1){
@@ -375,6 +376,19 @@ Request Menu::update(Keys k){
                     else{opt_standin=true;opt_sd_saves=true;}
                     cfg["standin"]=opt_standin?"1":"0";
                     cfg["sd_saves"]=opt_sd_saves?"1":"0";
+                    Flow::WriteSettings(g.Folder()+"/game.cfg",cfg);
+                    return {};
+                }
+                if(cursor==6&&!g.id.empty()){
+                    static constexpr unsigned kGpuSteps[]={0,32,64,96,128,192,256,384,512};
+                    unsigned next=0;
+                    for(std::size_t idx=0;idx<sizeof(kGpuSteps)/sizeof(kGpuSteps[0]);++idx){
+                        if(kGpuSteps[idx]==opt_gpu_mb){next=kGpuSteps[(idx+1)%(sizeof(kGpuSteps)/sizeof(kGpuSteps[0]))];break;}
+                    }
+                    opt_gpu_mb=next;
+                    auto cfg=game_settings(g);
+                    if(opt_gpu_mb)cfg["gpu_mb"]=std::to_string(opt_gpu_mb);
+                    else cfg.erase("gpu_mb");
                     Flow::WriteSettings(g.Folder()+"/game.cfg",cfg);
                     return {};
                 }
@@ -409,11 +423,13 @@ Request Menu::update(Keys k){
     if(k.y){
         screen=Screen::Options;cursor=0;
         const auto& g=games[selected];
-        if(!g.is_switch1||g.id.empty()){opt_standin=true;opt_sd_saves=true;}
+        if(!g.is_switch1||g.id.empty()){opt_standin=true;opt_sd_saves=true;opt_gpu_mb=0;}
         else{
             auto gcfg=game_settings(g);
             opt_standin=(gcfg["standin"]!="0");
             opt_sd_saves=opt_standin&&(gcfg["sd_saves"]!="0");
+            const unsigned long gm=gcfg["gpu_mb"].empty()?0ul:std::strtoul(gcfg["gpu_mb"].c_str(),nullptr,10);
+            opt_gpu_mb=(gm>=32&&gm<=512)?static_cast<unsigned>(gm):0u;
         }
     }
     if(k.a){
@@ -539,7 +555,8 @@ void Menu::draw(Canvas& c){
                 }
             }
             text(c,270,175,tr("Opções do jogo","Game options"),28);text(c,270,210,fit(sub,730,18),18,muted);
-            std::string row_str[6];
+            std::string row_str[7];
+            const int nrows=g.is_switch1?7:6;
             if(g.is_switch1){
                 const std::string upd=g.format!="nup"?effective_update(g):std::string{};
                 row_str[0]=tr("Doador (LayeredFS)","Donor title (LayeredFS)");
@@ -558,6 +575,9 @@ void Menu::draw(Canvas& c){
                     :opt_sd_saves
                     ?tr("Stand-in + Saves no SD: Ativado","Stand-in + SD saves: On")
                     :tr("Stand-in: Ativado · Saves: Troca doador","Stand-in: On · Saves: Swap donor");
+                row_str[6]=opt_gpu_mb
+                    ?(std::string(tr("Memória GPU (LayeredFS): ","GPU memory (LayeredFS): "))+std::to_string(opt_gpu_mb)+" MB")
+                    :tr("Memória GPU (LayeredFS): Automático","GPU memory (LayeredFS): Automatic");
             }else{
                 row_str[0]=tr("Memória por jogo","Per-game memory");
                 row_str[1]=tr("Preparar e verificar jogo","Prepare and verify game");
@@ -566,7 +586,10 @@ void Menu::draw(Canvas& c){
                 row_str[4]=tr("Ver registros da última operação","View last operation logs");
                 row_str[5]=tr("Excluir arquivo (.nup)…","Delete file (.nup)…");
             }
-            for(int i=0;i<6;++i){int y=230+i*49;c.FillRoundRect(265,y,750,42,10,cursor==i?MakeColor(36,72,69):bg);text(c,284,y+29,fit(row_str[i],710,19),19,cursor==i?accent:white);}
+            const int rstep=g.is_switch1?43:49;
+            const int rh=g.is_switch1?38:42;
+            const int rty=g.is_switch1?26:29;
+            for(int i=0;i<nrows;++i){int y=230+i*rstep;c.FillRoundRect(265,y,750,rh,10,cursor==i?MakeColor(36,72,69):bg);text(c,284,y+rty,fit(row_str[i],710,18),18,cursor==i?accent:white);}
             text(c,272,564,tr("A  Selecionar   ·   B  Voltar","A  Select   ·   B  Back"),18,muted);
         }else if(screen==Screen::UpdatePicker){
             text(c,270,171,tr("Selecionar update (.nsp / .nsz)","Select update (.nsp / .nsz)"),26);
