@@ -166,6 +166,99 @@ void Menu::open_memory(){
 }
 void Menu::offer_update(const std::string& version,uint64_t size){working=false;update_version=version;update_size=size;screen=Screen::Update;}
 void Menu::offer_restart(){working=false;screen=Screen::Restart;}
+void Menu::load_game_mods(const Flow::Game& g){
+    mod_entries.clear();
+    if(g.id.empty())return;
+    std::error_code ec;
+    const auto mp=std::filesystem::u8path(Flow::OnCard(g.Folder()+"/mods"));
+    if(!std::filesystem::is_directory(mp,ec)||ec)return;
+    auto dir_has_file=[](const std::filesystem::path& p){
+        std::error_code fec;
+        if(!std::filesystem::is_directory(p,fec)||fec)return false;
+        for(auto it=std::filesystem::recursive_directory_iterator(p,std::filesystem::directory_options::skip_permission_denied,fec);
+            !fec&&it!=std::filesystem::recursive_directory_iterator();it.increment(fec)){
+            if(it->is_regular_file(fec)&&!fec)return true;
+        }
+        return false;
+    };
+    std::vector<std::string> names;
+    bool has_root=false;
+    for(auto it=std::filesystem::directory_iterator(mp,ec);!ec&&it!=std::filesystem::directory_iterator();it.increment(ec)){
+        std::error_code tec;
+        const std::string nm=it->path().filename().u8string();
+        if(nm.empty()||nm[0]=='.')continue;
+        if(it->is_directory(tec)&&!tec){
+            if(nm=="romfs"||nm=="exefs"){
+                if(dir_has_file(it->path()))has_root=true;
+            }else if(dir_has_file(it->path())){
+                names.push_back(nm);
+            }
+        }else if(it->is_regular_file(tec)&&!tec){
+            has_root=true;
+        }
+    }
+    std::sort(names.begin(),names.end());
+    if(has_root)names.push_back(".");
+    if(names.empty())return;
+    auto gcfg=game_settings(g);
+    const auto it_en=gcfg.find("mods_enabled");
+    if(it_en!=gcfg.end()){
+        const std::string& v=it_en->second;
+        for(const auto& nm:names){
+            bool on=false;
+            if(v!="NONE"){
+                std::size_t pos=0;
+                while(pos<=v.size()){
+                    const std::size_t bar=v.find('|',pos);
+                    const std::string tok=v.substr(pos,bar==std::string::npos?std::string::npos:bar-pos);
+                    if(tok==nm){on=true;break;}
+                    if(bar==std::string::npos)break;
+                    pos=bar+1;
+                }
+            }
+            mod_entries.push_back({nm,on});
+        }
+    }else{
+        const bool def_on=(gcfg["mods"]!="0");
+        for(const auto& nm:names)mod_entries.push_back({nm,def_on});
+    }
+}
+void Menu::save_game_mods(const Flow::Game& g){
+    if(g.id.empty())return;
+    std::string val;
+    for(const auto& m:mod_entries){
+        if(!m.enabled)continue;
+        if(!val.empty())val+='|';
+        val+=m.name;
+    }
+    if(val.empty())val="NONE";
+    auto cfg=game_settings(g);
+    cfg["mods_enabled"]=val;
+    cfg.erase("mods");
+    Flow::WriteSettings(g.Folder()+"/game.cfg",cfg);
+}
+void Menu::show_mods_help(const Flow::Game& g){
+    const std::string base_rel=g.Folder()+"/mods";
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::u8path(Flow::OnCard(base_rel)),ec);
+    std::string msg=tr("Pasta de mods pronta!\n\nJogo: ","Mods folder ready!\n\nGame: ");
+    msg+=g.title+" ("+g.id+")\n";
+    msg+=tr("Pasta: SD:","Folder: SD:")+base_rel+"/\n\n";
+    msg+=english
+        ?("How to add mods (works the same for Switch 1 & Switch 2):\n"
+          "1. Copy each mod's own folder (e.g. GerudoJoueuse/romfs/...) directly into:\n"
+          "   SD:"+base_rel+"/\n"
+          "   Example: SD:"+base_rel+"/GerudoJoueuse/romfs/...\n"
+          "2. Reopen Y -> Game options -> Mods to see every mod in a checklist.\n"
+          "3. Press A to enable or disable each mod individually without deleting files.")
+        :("Como adicionar mods (funciona igual no Switch 1 e Switch 2):\n"
+          "1. Copie a pasta mãe de cada mod (ex: GerudoJoueuse/romfs/...) diretamente para dentro de:\n"
+          "   SD:"+base_rel+"/\n"
+          "   Exemplo: SD:"+base_rel+"/GerudoJoueuse/romfs/...\n"
+          "2. Volte em Y -> Opções do jogo -> Mods para ver todos os mods em lista.\n"
+          "3. Aperte A para ativar ou desativar cada mod individualmente sem apagar os arquivos.");
+    report(tr("Mods do jogo","Game mods"),msg);
+}
 void Menu::open_donors(std::vector<DonorEntry> list){
     working=false;donors=std::move(list);donor_cursor=0;selected_donor=0;donor_reqs.clear();
     if(!games.empty()&&!games[selected].id.empty()){
@@ -353,6 +446,18 @@ Request Menu::update(Keys k){
         if(k.y){folder=picker;save();scan();screen=Screen::Library;}
         return {};
     }
+    if(screen==Screen::Mods){
+        if(k.b){screen=Screen::Options;return {};}
+        if(k.up&&mods_cursor>0)--mods_cursor;
+        if(k.down&&mods_cursor+1<int(mod_entries.size()))++mods_cursor;
+        if(k.a&&!mod_entries.empty()&&!games.empty()){
+            mod_entries[mods_cursor].enabled=!mod_entries[mods_cursor].enabled;
+            save_game_mods(games[selected]);
+            return {};
+        }
+        if(k.x&&!games.empty()){show_mods_help(games[selected]);return {};}
+        return {};
+    }
     if(screen==Screen::Options){
         if(k.b){screen=Screen::Library;return {};}
         const int max_row=(!games.empty()&&games[selected].is_switch1)?7:6;
@@ -365,49 +470,13 @@ Request Menu::update(Keys k){
                     report(tr("Mods","Mods"),tr("Abra ou prepare este jogo uma vez para identificar o Title ID e criar a pasta de mods.","Open or prepare this game once to identify its Title ID and create the mods folder."));
                     return {};
                 }
-                const std::string base_rel=g.Folder()+"/mods";
-                const std::string target_rel=g.is_switch1?(base_rel+"/romfs"):base_rel;
-                if(opt_mod_files==0){
-                    std::error_code ec;
-                    std::filesystem::create_directories(std::filesystem::u8path(Flow::OnCard(target_rel)),ec);
-                    std::string msg=tr("Pasta de mods pronta!\n\nJogo: ","Mods folder ready!\n\nGame: ");
-                    msg+=g.title+" ("+g.id+")\n";
-                    msg+=tr("Pasta: SD:","Folder: SD:")+base_rel+"/\n\n";
-                    if(g.is_switch1){
-                        msg+=english
-                            ?("How to add a mod (Switch 1 · LayeredFS):\n"
-                              "1. Copy the mod's romfs/ (translations, textures) and/or exefs/ folders into:\n"
-                              "   SD:"+base_rel+"/\n"
-                              "2. Return and launch the game normally — mods are applied automatically.\n"
-                              "3. After copying files, return here to toggle mods On or Off without deleting them.")
-                            :("Como adicionar um mod (Switch 1 · LayeredFS):\n"
-                              "1. Copie as pastas romfs/ (traduções, texturas) e/ou exefs/ do mod para dentro de:\n"
-                              "   SD:"+base_rel+"/\n"
-                              "2. Volte e abra o jogo normalmente — os mods são aplicados automaticamente.\n"
-                              "3. Depois de copiar os arquivos, volte aqui para Ativar ou Desativar os mods sem apagá-los.");
-                    }else{
-                        msg+=english
-                            ?("How to add a mod (Switch 2 · Direct NUP):\n"
-                              "1. Copy the mod's RomFS files directly into:\n"
-                              "   SD:"+base_rel+"/\n"
-                              "   (without a romfs/ subfolder; internal paths go straight into mods/).\n"
-                              "2. Return and launch the game normally — mods are applied without modifying the .nup.\n"
-                              "3. After copying files, return here to toggle mods On or Off without deleting them.")
-                            :("Como adicionar um mod (Switch 2 · NUP direto):\n"
-                              "1. Copie os arquivos do RomFS do mod diretamente para dentro de:\n"
-                              "   SD:"+base_rel+"/\n"
-                              "   (sem criar subpasta romfs/; os caminhos internos vão direto na raiz de mods/).\n"
-                              "2. Volte e abra o jogo normalmente — os mods são aplicados sem alterar o .nup.\n"
-                              "3. Depois de copiar os arquivos, volte aqui para Ativar ou Desativar os mods sem apagá-los.");
-                    }
-                    report(tr("Mods do jogo","Game mods"),msg);
+                load_game_mods(g);
+                if(mod_entries.empty()){
+                    show_mods_help(g);
                     return {};
                 }
-                opt_mods=!opt_mods;
-                auto cfg=game_settings(g);
-                if(opt_mods)cfg.erase("mods");
-                else cfg["mods"]="0";
-                Flow::WriteSettings(g.Folder()+"/game.cfg",cfg);
+                mods_cursor=0;
+                screen=Screen::Mods;
                 return {};
             };
             if(g.is_switch1){
@@ -475,29 +544,25 @@ Request Menu::update(Keys k){
     if(k.y){
         screen=Screen::Options;cursor=0;
         const auto& g=games[selected];
-        opt_mods=true;opt_mod_files=0;
-        if(!g.id.empty()){
+        load_game_mods(g);
+        if(!g.id.empty()&&g.is_switch1){
             auto gcfg=game_settings(g);
-            opt_mods=(gcfg["mods"]!="0");
-            std::error_code mec;
-            const auto mp=std::filesystem::u8path(Flow::OnCard(g.Folder()+"/mods"));
-            if(std::filesystem::is_directory(mp,mec)&&!mec){
-                for(auto it=std::filesystem::recursive_directory_iterator(mp,std::filesystem::directory_options::skip_permission_denied,mec);
-                    !mec&&it!=std::filesystem::recursive_directory_iterator();it.increment(mec)){
-                    if(it->is_regular_file(mec)&&!mec){if(++opt_mod_files>=999)break;}
-                }
-            }
-            if(g.is_switch1){
-                opt_standin=(gcfg["standin"]!="0");
-                opt_sd_saves=opt_standin&&(gcfg["sd_saves"]!="0");
-                const unsigned long gm=gcfg["gpu_mb"].empty()?0ul:std::strtoul(gcfg["gpu_mb"].c_str(),nullptr,10);
-                opt_gpu_mb=(gm>=32&&gm<=512)?static_cast<unsigned>(gm):0u;
-            }else{opt_standin=true;opt_sd_saves=true;opt_gpu_mb=0;}
+            opt_standin=(gcfg["standin"]!="0");
+            opt_sd_saves=opt_standin&&(gcfg["sd_saves"]!="0");
+            const unsigned long gm=gcfg["gpu_mb"].empty()?0ul:std::strtoul(gcfg["gpu_mb"].c_str(),nullptr,10);
+            opt_gpu_mb=(gm>=32&&gm<=512)?static_cast<unsigned>(gm):0u;
         }else{opt_standin=true;opt_sd_saves=true;opt_gpu_mb=0;}
     }
     if(k.a){
         const auto& g=games[selected];
         if(!g.error.empty()){report(tr("Não foi possível abrir","Could not open"),g.error);return {};}
+        if(!g.id.empty()){
+            auto gcfg=game_settings(g);
+            if(gcfg.find("mods_enabled")==gcfg.end()){
+                load_game_mods(g);
+                if(!mod_entries.empty())save_game_mods(g);
+            }
+        }
         if(g.is_switch1)return request(Action::LaunchSw1);
         return request(Action::Launch);
     }
@@ -621,8 +686,12 @@ void Menu::draw(Canvas& c){
             text(c,270,175,tr("Opções do jogo","Game options"),28);text(c,270,210,fit(sub,730,18),18,muted);
             std::string row_str[8];
             const int nrows=g.is_switch1?8:7;
-            const std::string mods_row=opt_mod_files>0
-                ?(std::string(opt_mods?tr("Mods: Ativado (","Mods: On ("):tr("Mods: Desativado (","Mods: Off ("))+std::to_string(opt_mod_files)+(opt_mod_files>=999?"+":"")+tr(" arqs)"," files)"))
+            int active_mods=0;
+            for(const auto& m:mod_entries)if(m.enabled)++active_mods;
+            const std::string mods_row=!mod_entries.empty()
+                ?(active_mods>0
+                    ?(std::string("Mods: ")+std::to_string(active_mods)+" / "+std::to_string(mod_entries.size())+tr(" ativos…"," active…"))
+                    :(std::string(tr("Mods: Nenhum ativo (","Mods: None active ("))+std::to_string(mod_entries.size())+tr(" disp.)…"," avail.)…")))
                 :tr("Mods: Configurar pasta / ver instruções…","Mods: Set up folder / view instructions…");
             if(g.is_switch1){
                 const std::string upd=g.format!="nup"?effective_update(g):std::string{};
@@ -661,6 +730,19 @@ void Menu::draw(Canvas& c){
             const int rtop=g.is_switch1?226:228;
             for(int i=0;i<nrows;++i){int y=rtop+i*rstep;c.FillRoundRect(265,y,750,rh,9,cursor==i?MakeColor(36,72,69):bg);text(c,284,y+rty,fit(row_str[i],710,17),17,cursor==i?accent:white);}
             text(c,272,564,tr("A  Selecionar   ·   B  Voltar","A  Select   ·   B  Back"),18,muted);
+        }else if(screen==Screen::Mods){
+            const auto& g=games[selected];
+            std::string sub=g.title+(g.id.empty()?"":(" · "+g.id));
+            text(c,270,175,tr("Mods do jogo","Game mods"),28);text(c,270,210,fit(sub,730,17),17,muted);
+            int first=mods_cursor/6*6;
+            for(int i=first;i<std::min(first+6,int(mod_entries.size()));++i){
+                int y=232+(i-first)*47;
+                const auto& m=mod_entries[i];
+                const std::string label=(m.enabled?"[✓] ":"[ ] ")+(m.name=="."?std::string(tr("Mods (pasta raiz)","Mods (root folder)")):m.name);
+                c.FillRoundRect(265,y,750,41,8,i==mods_cursor?MakeColor(36,72,69):bg);
+                text(c,284,y+27,fit(label,710,18),18,i==mods_cursor?accent:(m.enabled?white:muted));
+            }
+            text(c,272,564,tr("A  Ativar/Desativar   ·   X  Instruções   ·   B  Voltar","A  Toggle   ·   X  Instructions   ·   B  Back"),17,muted);
         }else if(screen==Screen::UpdatePicker){
             text(c,270,171,tr("Selecionar update (.nsp / .nsz)","Select update (.nsp / .nsz)"),26);
             text(c,270,204,fit(upd_picker,730,15),15,accent);

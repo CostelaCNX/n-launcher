@@ -78,10 +78,50 @@ def patch_runtime(out):
     patch('game.c',
           '        u32 packed = 0;\n        for (u32 i = 0; i < rom_count; i++)\n            for (u32 k = 0; k < roms[i].nfiles; k++) packed += roms[i].files[k].kind == 1;\n        for (int k = 0; k < UNPACKED; k++) unpacked[k].rom = 0, unpacked[k].file = NONE;\n        if (packed && R_SUCCEEDED(threadCreate(&unpacker, unpacker_main, NULL, NULL, 0x40000, 0x2C, -2)) && R_SUCCEEDED(threadStart(&unpacker))) unpacker_up = 1;\n        if (packed) nx2_log("[game] %u of them are kept packed in the NUP file: each is unpacked whole when it is first read%s\\n", (u64)packed,\n                            unpacker_up ? "" : " (the thread for it couldn\'t be started: they can\'t be read)");',
           '        u32 packed = 0, lz4b_files = 0;\n        for (u32 i = 0; i < rom_count; i++)\n            for (u32 k = 0; k < roms[i].nfiles; k++) {\n                if (roms[i].files[k].kind == 1) packed++;\n                else if (roms[i].files[k].kind == 4) lz4b_files++;\n            }\n        for (int k = 0; k < UNPACKED; k++) unpacked[k].rom = 0, unpacked[k].file = NONE;\n        if (packed && R_SUCCEEDED(threadCreate(&unpacker, unpacker_main, NULL, NULL, 0x40000, 0x2C, -2)) && R_SUCCEEDED(threadStart(&unpacker))) unpacker_up = 1;\n        if (packed) nx2_log("[game] %u of them are kept packed in the NUP file: each is unpacked whole when it is first read%s\\n", (u64)packed,\n                            unpacker_up ? "" : " (the thread for it couldn\'t be started: they can\'t be read)");\n        if (lz4b_files) {\n            const u64 pool_sz = nx2_lz4b_pool_size();\n            u8 *pool = nx2_big_alloc(pool_sz, 1);\n            if (!pool) {\n                nx2_log("[game] %u LZ4B block-compressed files in NUP, but no memory for %u KB streaming cache\\n", (u64)lz4b_files, pool_sz >> 10);\n                return -1;\n            }\n            nx2_lz4b_init(&lz4b_cache, pool, lz4b_nup_read, NULL);\n            nx2_log("[game] %u of them are kept block-compressed (LZ4B): streaming with %u KB cache\\n", (u64)lz4b_files, pool_sz >> 10);\n        }')
-    # Respect mods=0 in game.cfg to disable Switch 2 direct-loader mods without deleting files.
+    # Support multi-mod selection via mods_enabled=<name1>|<name2> (with auto /romfs detection) and mods=0 / mods_enabled=NONE.
     patch('game.c',
-          '    setting("modset", modset, sizeof modset);\n    {\n        char folder[FS_MAX_PATH];',
-          '    char mods_flag[8];\n    setting("mods", mods_flag, sizeof mods_flag);\n    setting("modset", modset, sizeof modset);\n    if (mods_flag[0] == \'0\' && mods_flag[1] == 0) {\n        nx2_log("[mods] disabled by game.cfg (mods=0)\\n");\n    } else {\n        char folder[FS_MAX_PATH];')
+          '    setting("modset", modset, sizeof modset);\n    {\n        char folder[FS_MAX_PATH];\n        if (modset[0]) snprintf(folder, sizeof folder, "%s/modsets/%s", home, modset);\n        else snprintf(folder, sizeof folder, "%s/mods", home);\n        roms[0].replaced = roms[0].added = 0;\n        if (!lay_card(&roms[0], fsdevGetDeviceFileSystem("sdmc"), folder, 0, 0))\n            nx2_log("[mods] sdmc:%s: %u files laid over the game\'s own, %u more that the game hasn\'t\\n", folder, (u64)roms[0].replaced, (u64)roms[0].added);\n    }',
+          '''    {
+        char mods_flag[8], mods_sel[512];
+        setting("mods", mods_flag, sizeof mods_flag);
+        setting("mods_enabled", mods_sel, sizeof mods_sel);
+        setting("modset", modset, sizeof modset);
+        FsFileSystem *sd = fsdevGetDeviceFileSystem("sdmc");
+        if ((mods_flag[0] == '0' && mods_flag[1] == 0) || !strcmp(mods_sel, "NONE")) {
+            nx2_log("[mods] disabled by game.cfg\\n");
+        } else if (mods_sel[0]) {
+            const char *p = mods_sel;
+            while (*p) {
+                const char *bar = strchr(p, '|');
+                size_t len = bar ? (size_t)(bar - p) : strlen(p);
+                if (len > 0 && len < 160) {
+                    char mname[160], folder[FS_MAX_PATH];
+                    memcpy(mname, p, len);
+                    mname[len] = 0;
+                    if (!strcmp(mname, ".")) snprintf(folder, sizeof folder, "%s/mods/romfs", home);
+                    else snprintf(folder, sizeof folder, "%s/mods/%s/romfs", home, mname);
+                    roms[0].replaced = roms[0].added = 0;
+                    if (lay_card(&roms[0], sd, folder, 0, 0)) {
+                        if (!strcmp(mname, ".")) snprintf(folder, sizeof folder, "%s/mods", home);
+                        else snprintf(folder, sizeof folder, "%s/mods/%s", home, mname);
+                        roms[0].replaced = roms[0].added = 0;
+                        if (!lay_card(&roms[0], sd, folder, 0, 0))
+                            nx2_log("[mods] sdmc:%s: %u files laid over, %u added\\n", folder, (u64)roms[0].replaced, (u64)roms[0].added);
+                    } else {
+                        nx2_log("[mods] sdmc:%s: %u files laid over, %u added\\n", folder, (u64)roms[0].replaced, (u64)roms[0].added);
+                    }
+                }
+                p += len + (bar ? 1 : 0);
+            }
+        } else {
+            char folder[FS_MAX_PATH];
+            if (modset[0]) snprintf(folder, sizeof folder, "%s/modsets/%s", home, modset);
+            else snprintf(folder, sizeof folder, "%s/mods", home);
+            roms[0].replaced = roms[0].added = 0;
+            if (!lay_card(&roms[0], sd, folder, 0, 0))
+                nx2_log("[mods] sdmc:%s: %u files laid over the game's own, %u more that the game hasn't\\n", folder, (u64)roms[0].replaced, (u64)roms[0].added);
+        }
+    }''')
     # Start with 1536 MiB initial room so titles with >1 GiB static .bss work on Automatic; unused room is returned to the kernel.
     patch('main.c','            u64 room = 1024;','            u64 room = 1536;')
     # Game language override (passed as lang=<code> from N Launcher Settings, e.g. lang=es-419 or lang=pt-BR).

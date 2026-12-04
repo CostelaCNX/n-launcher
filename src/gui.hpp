@@ -9,6 +9,7 @@ namespace nlauncher {
 struct Keys {bool a{},b{},x{},y{},plus{},minus{},l{},r{},zr{},up{},down{},left{},right{};};
 enum class Action {None, Launch, LaunchSw1, ListDonors, Inspect, Prepare, Probe, Logs, CheckUpdate, InstallUpdate, Restart, Exit};
 struct DonorEntry {std::uint64_t id{};std::string name;};
+struct ModEntry {std::string name;bool enabled{};};
 struct Request {Action action{};std::string path;std::string id;std::string title;nx2link::MemoryProfile memory{};std::string update_path{};};
 class Menu {
 public:
@@ -36,6 +37,9 @@ private:
     void open_memory();
     void open_update_picker();
     void load_update_entries();
+    void load_game_mods(const Flow::Game& g);
+    void save_game_mods(const Flow::Game& g);
+    void show_mods_help(const Flow::Game& g);
     void scan();void folders();void save();
     void text(SwitchFrontend::Ui::Canvas&,int,int,std::string_view,int=20,SwitchFrontend::Ui::u32=0);
     std::string fit(std::string,int,int);
@@ -45,15 +49,16 @@ private:
     SwitchFrontend::Ui::Font font;
     std::string folder{Flow::kDefaultGames},picker{ "/" },title,detail;
     std::vector<std::string> dirs;
-    enum class Screen {Library,Picker,Options,Message,Memory,Donor,DeleteConfirm,UpdatePicker,Update,Restart,Settings} screen{Screen::Library};
-    int selected{},cursor{},folder_cursor{},memory_cursor{},settings_cursor{},donor_cursor{},upd_cursor{},delete_cursor{},library_filter{},game_lang{};
+    enum class Screen {Library,Picker,Options,Message,Memory,Donor,Mods,DeleteConfirm,UpdatePicker,Update,Restart,Settings} screen{Screen::Library};
+    int selected{},cursor{},folder_cursor{},memory_cursor{},settings_cursor{},donor_cursor{},mods_cursor{},upd_cursor{},delete_cursor{},library_filter{},game_lang{};
     std::string upd_picker{"/"};
     std::vector<std::string> upd_entries;
     std::vector<DonorEntry> donors;
+    std::vector<ModEntry> mod_entries;
     std::string donor_reqs;
     std::uint64_t selected_donor{};
     nx2link::MemoryProfile memory{};std::string update_version;uint64_t update_size{};
-    bool working{},cancel{},automatic_updates{true},startup_check_pending{true},english{},beta_updates{},opt_sd_saves{true},opt_standin{true},opt_mods{true},allow_exploit_donors{};unsigned opt_gpu_mb{};int opt_mod_files{};float progress{-1};
+    bool working{},cancel{},automatic_updates{true},startup_check_pending{true},english{},beta_updates{},opt_sd_saves{true},opt_standin{true},allow_exploit_donors{};unsigned opt_gpu_mb{};float progress{-1};
     std::string update_notice;
     std::size_t message_scroll{};unsigned frames{};
 };

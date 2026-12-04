@@ -291,8 +291,11 @@ int main(int argc,char** argv){
                     lg.journal=job->sw1_info.journal_size;
                     lg.mode=0;lg.chosen=0;lg.self=0;lg.warned=1;lg.bits_ok=1;
                     lg.whole=1;lg.self_saves=nullptr;lg.card_save=0;lg.ngc=0;lg.standin=1;lg.sdsaves=1;lg.svc_ok=1;
-                    std::string sw1_mods=job->sw1_data+"/mods";
+                    std::string sw1_mods_base=job->sw1_data+"/mods";
+                    std::string sw1_mods_arg;
                     bool mods_on=true;
+                    std::string mods_enabled;
+                    bool has_mods_enabled=false;
                     if(!job->request.id.empty()){
                         auto dcfg=Flow::ReadSettings(std::string(Flow::kHome)+"/"+job->request.id+"/game.cfg");
                         if(dcfg["donor_mode"]=="chosen"&&!dcfg["donor_id"].empty()){
@@ -302,6 +305,10 @@ int main(int argc,char** argv){
                         if(dcfg["standin"]=="0"){lg.standin=0;lg.sdsaves=0;}
                         else if(dcfg["sd_saves"]=="0")lg.sdsaves=0;
                         if(dcfg["mods"]=="0")mods_on=false;
+                        if(dcfg.find("mods_enabled")!=dcfg.end()){
+                            has_mods_enabled=true;
+                            mods_enabled=dcfg["mods_enabled"];
+                        }
                         if(!dcfg["gpu_mb"].empty()){
                             const unsigned long gm=std::strtoul(dcfg["gpu_mb"].c_str(),nullptr,10);
                             if(gm>=32&&gm<=512)lg.gpu_mb=static_cast<unsigned>(gm);
@@ -309,8 +316,28 @@ int main(int argc,char** argv){
                     }
                     {
                         std::error_code mec;
-                        if(mods_on&&std::filesystem::is_directory(std::filesystem::u8path(sw1_mods),mec)&&!mec)
-                            lg.mods=sw1_mods.c_str();
+                        if(has_mods_enabled){
+                            if(mods_enabled!="NONE"&&!mods_enabled.empty()){
+                                std::size_t pos=0;int added=0;
+                                while(pos<=mods_enabled.size()&&added<8){
+                                    const std::size_t bar=mods_enabled.find('|',pos);
+                                    const std::string tok=mods_enabled.substr(pos,bar==std::string::npos?std::string::npos:bar-pos);
+                                    if(!tok.empty()){
+                                        const std::string dir=(tok==".")?sw1_mods_base:(sw1_mods_base+"/"+tok);
+                                        if(std::filesystem::is_directory(std::filesystem::u8path(dir),mec)&&!mec){
+                                            if(!sw1_mods_arg.empty())sw1_mods_arg+='\n';
+                                            sw1_mods_arg+=dir;
+                                            ++added;
+                                        }
+                                    }
+                                    if(bar==std::string::npos)break;
+                                    pos=bar+1;
+                                }
+                                if(!sw1_mods_arg.empty())lg.mods=sw1_mods_arg.c_str();
+                            }
+                        }else if(mods_on&&std::filesystem::is_directory(std::filesystem::u8path(sw1_mods_base),mec)&&!mec){
+                            lg.mods=sw1_mods_base.c_str();
+                        }
                     }
                     if(lg.sdsaves&&!job->sw1_saves.empty()){
                         std::error_code bec;
