@@ -548,6 +548,7 @@ void Menu::draw(Canvas& c){
         }else if(screen==Screen::Options){
             const auto& g=games[selected];
             std::string sub=g.title;
+            if(!g.id.empty())sub+=" · "+g.id;
             if(g.is_switch1&&sw1_extracted(g)){
                 nx2link::Sw1ExtractInfo ex;
                 if(nx2link::read_extracted_sw1_info(std::filesystem::u8path(Flow::OnCard(g.Folder()+"/game")),ex)&&!ex.version.empty()){

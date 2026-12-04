@@ -113,7 +113,7 @@ class Program(unittest.TestCase):
     def test_truncated_zstd(self):
         raw,_=nso();self.run_program(nup([(0,0,{'main':raw})],codec=1,truncate=True),ok=False)
     def test_unsupported_nup_codec(self):
-        raw,_=nso();self.assertIn('codec',self.run_program(nup([(0,0,{'main':raw})],codec=2),ok=False))
+        raw,_=nso();self.assertIn('codec',self.run_program(nup([(0,0,{'main':raw})],codec=3),ok=False))
     def test_directory_cycle(self):
         raw,_=nso();self.assertIn('cyclic',self.run_program(nup([(0,0,{'main':raw})],cycle=True),ok=False))
     def test_invalid_lz4_offset(self):
