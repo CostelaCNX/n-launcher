@@ -19,7 +19,7 @@ namespace nx2link::archive_detail {
 [[noreturn]] inline void bad(const std::string& why){throw std::runtime_error(why);}
 inline void bounds(uint64_t at,uint64_t size,uint64_t limit){if(at>limit||size>limit-at)bad("Invalid range/truncated archive data");}
 inline uint64_t le(const uint8_t* b,unsigned n){uint64_t v=0;for(unsigned i=0;i<n;++i)v|=uint64_t(b[i])<<(8*i);return v;}
-constexpr uint64_t Limit=256ull*1024*1024;
+constexpr uint64_t Limit=1024ull*1024*1024;
 struct File{uint64_t size,at,stored;std::array<uint8_t,32> hash;uint8_t codec;};
 class Archive {
     const Input& input_;
@@ -107,7 +107,7 @@ public:
         if(index>=inv_.files)bad("File index outside TOC");
         const auto* f=toc_.data()+files_+index*0x50;
         File file{le(f+8,8),le(f+16,8),le(f+24,8),{},f[0x40]};std::memcpy(file.hash.data(),f+32,32);
-        if(file.size>Limit||file.stored>Limit)bad("Program file exceeds 256 MiB preparation limit");
+        if(file.size>Limit||file.stored>Limit)bad("Program file exceeds 1024 MiB preparation limit");
         bounds(file.at,file.stored,input_.size());if((file.size||file.stored)&&file.at<blob_)bad("Program payload overlaps metadata");
         std::vector<uint8_t> bytes(size_t(std::max<uint64_t>(1,file.size)));
         if(file.codec==0) {

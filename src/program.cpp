@@ -16,7 +16,7 @@ extern "C" int64_t nx2_zbic_to_zstd(const uint8_t*,uint64_t,uint8_t*,uint64_t);
 
 namespace nx2link {
 namespace {
-constexpr uint64_t Limit=256ull*1024*1024;
+constexpr uint64_t Limit=1024ull*1024*1024;
 [[noreturn]] void bad(const std::string& why){throw std::runtime_error(why);}
 void bounds(uint64_t at,uint64_t size,uint64_t limit){if(at>limit||size>limit-at)bad("Invalid range/truncated program data");}
 uint64_t le(const uint8_t* b,unsigned n){uint64_t v=0;for(unsigned i=0;i<n;++i)v|=uint64_t(b[i])<<(8*i);return v;}
