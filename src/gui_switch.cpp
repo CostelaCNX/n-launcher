@@ -125,7 +125,8 @@ void work(void* arg){
         else if(job.request.action==nlauncher::Action::LaunchSw1||
                 (job.request.action==nlauncher::Action::Prepare&&(job.request.path.empty()||
                  nx2link::detect_container_kind(job.request.path)!=nx2link::ContainerKind::Nup||
-                 (job.request.id.size()>=2&&job.request.id[0]=='0'&&job.request.id[1]=='1')))){
+                 (job.request.id.size()>=2&&job.request.id[0]=='0'&&job.request.id[1]=='1')||
+                 (!job.request.id.empty()&&Flow::ReadSettings(std::string(Flow::kHome)+"/"+job.request.id+"/game.cfg")["force_lfs"]=="1")))){
             if(lfs_in_place()){
                 char rmsg[384]{};
                 lfs_put_back(rmsg,sizeof rmsg);

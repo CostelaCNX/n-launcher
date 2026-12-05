@@ -109,6 +109,10 @@ std::string Menu::fit(std::string s,int width,int size){
 void Menu::save(){auto cfg=Flow::ReadSettings(Flow::kMenuCfg);cfg["games"]=folder;Flow::WriteSettings(Flow::kMenuCfg,cfg);}
 void Menu::scan(){
     games=Flow::ScanGames(folder);
+    for(auto& g:games){
+        if(!g.is_switch1&&g.format=="nup"&&!g.id.empty()&&Flow::ReadSettings(g.Folder()+"/game.cfg")["force_lfs"]=="1")
+            g.is_switch1=true;
+    }
     if(library_filter==1){
         games.erase(std::remove_if(games.begin(),games.end(),[](const Flow::Game& g){return g.path.empty();}),games.end());
     }else if(library_filter==2){
@@ -460,11 +464,11 @@ Request Menu::update(Keys k){
     }
     if(screen==Screen::Options){
         if(k.b){screen=Screen::Library;return {};}
-        const int max_row=(!games.empty()&&games[selected].is_switch1)?7:6;
+        const int max_row=7;
         if(k.up&&cursor>0)--cursor;
         if(k.down&&cursor<max_row)++cursor;
         if(k.a){
-            const auto& g=games[selected];
+            auto& g=games[selected];
             auto handle_mods=[&]()->Request{
                 if(g.id.empty()){
                     report(tr("Mods","Mods"),tr("Abra ou prepare este jogo uma vez para identificar o Title ID e criar a pasta de mods.","Open or prepare this game once to identify its Title ID and create the mods folder."));
@@ -482,7 +486,17 @@ Request Menu::update(Keys k){
             if(g.is_switch1){
                 if(cursor==0){screen=Screen::Library;return request(Action::ListDonors);}
                 if(cursor==1){screen=Screen::Library;return request(Action::Prepare);}
-                if(cursor==2){if(g.format!="nup"){open_update_picker();return {};}return {};}
+                if(cursor==2){
+                    if(g.format!="nup"){open_update_picker();return {};}
+                    if(g.id.size()>=2&&!(g.id[0]=='0'&&g.id[1]=='1')){
+                        auto cfg=game_settings(g);
+                        cfg.erase("force_lfs");
+                        Flow::WriteSettings(g.Folder()+"/game.cfg",cfg);
+                        g.is_switch1=false;
+                        cursor=0;
+                    }
+                    return {};
+                }
                 if(cursor==3){
                     if(!g.path.empty()||sw1_extracted(g)){delete_cursor=0;screen=Screen::DeleteConfirm;return {};}
                     return {};
@@ -520,6 +534,20 @@ Request Menu::update(Keys k){
                 return {};
             }
             if(cursor==6)return handle_mods();
+            if(cursor==7){
+                if(!g.id.empty()&&g.format=="nup"){
+                    auto cfg=game_settings(g);
+                    cfg["force_lfs"]="1";
+                    Flow::WriteSettings(g.Folder()+"/game.cfg",cfg);
+                    g.is_switch1=true;
+                    opt_standin=(cfg["standin"]!="0");
+                    opt_sd_saves=opt_standin&&(cfg["sd_saves"]!="0");
+                    const unsigned long gm=cfg["gpu_mb"].empty()?0ul:std::strtoul(cfg["gpu_mb"].c_str(),nullptr,10);
+                    opt_gpu_mb=(gm>=32&&gm<=512)?static_cast<unsigned>(gm):0u;
+                    cursor=0;
+                }
+                return {};
+            }
             screen=Screen::Library;return request(cursor==1?Action::Prepare:cursor==2?Action::Inspect:cursor==3?Action::Probe:cursor==4?Action::Logs:Action::None);
         }
         return {};
@@ -685,7 +713,7 @@ void Menu::draw(Canvas& c){
             }
             text(c,270,175,tr("Opções do jogo","Game options"),28);text(c,270,210,fit(sub,730,18),18,muted);
             std::string row_str[8];
-            const int nrows=g.is_switch1?8:7;
+            const int nrows=8;
             int active_mods=0;
             for(const auto& m:mod_entries)if(m.enabled)++active_mods;
             const std::string mods_row=!mod_entries.empty()
@@ -700,7 +728,9 @@ void Menu::draw(Canvas& c){
                     ?(std::string(tr("Aplicar update","Apply update"))+(g.update_version.empty()?"":(" v"+g.update_version))+tr(" / Re-extrair"," / Re-extract"))
                     :tr("Extrair jogo sem iniciar","Extract game without launching");
                 row_str[2]=g.format=="nup"
-                    ?tr("Update: Embutido no NUP","Update: Bundled in NUP")
+                    ?((g.id.size()>=2&&!(g.id[0]=='0'&&g.id[1]=='1'))
+                        ?tr("Modo: LayeredFS (voltar p/ Loader direto)","Mode: LayeredFS (switch to Direct loader)")
+                        :tr("Update: Embutido no NUP","Update: Bundled in NUP"))
                     :!upd.empty()
                     ?(std::string(tr("Update: ","Update: "))+basename_of(upd))
                     :(update_is_disabled(g)?tr("Update: Desativado (alterar)","Update: Disabled (change)"):tr("Selecionar update manualmente (.nsp/.nsz)","Select update manually (.nsp/.nsz)"));
@@ -723,11 +753,12 @@ void Menu::draw(Canvas& c){
                 row_str[4]=tr("Ver registros da última operação","View last operation logs");
                 row_str[5]=tr("Excluir arquivo (.nup)…","Delete file (.nup)…");
                 row_str[6]=mods_row;
+                row_str[7]=tr("Modo: Loader direto (trocar p/ LayeredFS)","Mode: Direct loader (switch to LayeredFS)");
             }
-            const int rstep=g.is_switch1?39:43;
-            const int rh=g.is_switch1?34:38;
-            const int rty=g.is_switch1?23:26;
-            const int rtop=g.is_switch1?226:228;
+            const int rstep=39;
+            const int rh=34;
+            const int rty=23;
+            const int rtop=226;
             for(int i=0;i<nrows;++i){int y=rtop+i*rstep;c.FillRoundRect(265,y,750,rh,9,cursor==i?MakeColor(36,72,69):bg);text(c,284,y+rty,fit(row_str[i],710,17),17,cursor==i?accent:white);}
             text(c,272,564,tr("A  Selecionar   ·   B  Voltar","A  Select   ·   B  Back"),18,muted);
         }else if(screen==Screen::Mods){
