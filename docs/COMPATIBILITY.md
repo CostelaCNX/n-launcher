@@ -23,6 +23,7 @@ Validation results apply to the specific titles, host/donor titles, and versions
 | **Mario Tennis Fever** | Split NUP | Working | 0.0.31 | Validated on console through tutorial gameplay (launched over *Split Fiction*) after fixing the 2-argument `manual_lookup(NULL, name)` signature for dynamically loaded `.nro` modules. |
 | **The Witcher 3: Wild Hunt – Remastered** | Split NUP | Working | 0.0.31 | Validated on console into gameplay (launched over *Split Fiction*). |
 | **Switch Sports Resort 2** | NUP | Working | 0.0.31 | Community-reported working on console. |
+| **Drag x Drive** | NUP | Working | 0.0.34 | Validated on console over *Split Fiction*; set **Y → Per-game memory → Game memory** to **`8192 MB`** (Automatic reports `8992 MB`, which exceeds the `8874 MB` free heap and causes `SetHeapSize` to fail with `0x10801`). |
 | **Yoshi and the Mysterious Book** | NUP | Not working yet (graphics) | 0.0.30 | Boots and plays audio over *Split Fiction*, but renders a solid red screen upon starting gameplay. |
 | **Kirby and the Forgotten Land (Nintendo Switch 2 Edition)** | NUP | Not working yet | 0.0.27 | Community-reported black screen on launch (tested over *Hollow Knight: Silksong – Switch 2 Edition*). |
 | **Mario Kart World** | Split NUP | Not working yet (host-limited) | 0.0.17 | Initializes CPU, audio, shaders and NVN buffers, but requires a host title with at least **192 MB Remote Memory** and **64 MB System Resource** (aborts on 48–64 MB hosts). |

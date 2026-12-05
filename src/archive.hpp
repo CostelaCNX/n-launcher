@@ -52,7 +52,9 @@ class Archive {
     }
     uint64_t application_title()const {
         bool base=false;uint64_t title=0;
-        for(auto p:inv_.packages)if(p.kind==0){if(base&&title!=p.title)bad("Multiple base titles not supported");base=true;title=p.title;}
+        for(auto p:inv_.packages)if(p.kind==0){
+            if(!base||((p.title>>56)==0x04&&(title>>56)!=0x04)){title=p.title;base=true;}
+        }
         if(base)return title;
         // Match the generic runtime: a self-contained kind=1 package can be opened
         // without a kind=0 label. This does not supply files absent from the NUP.
@@ -64,6 +66,14 @@ class Archive {
         }
         if(!update)bad("No application or update package in this NUP");
         return title;
+    }
+    bool matches_base(uint64_t pkg_title,uint64_t fallback_title)const {
+        bool has_base=false;
+        for(auto p:inv_.packages)if(p.kind==0){
+            has_base=true;
+            if((pkg_title&~0xfffull)==(p.title&~0xfffull))return true;
+        }
+        return !has_base&&(pkg_title&~0xfffull)==(fallback_title&~0xfffull);
     }
 public:
     explicit Archive(const Input& input):input_(input),inv_(inspect(input)) {
@@ -83,11 +93,12 @@ public:
         const uint64_t title=application_title();
         Package selected{};std::map<std::string,uint64_t> chosen;bool found=false;
         for(size_t i=0;i<inv_.packages.size();++i) {
-            auto p=inv_.packages[i];if(p.kind>1||(p.title&~0xfffull)!=(title&~0xfffull))continue;
+            auto p=inv_.packages[i];if(p.kind>1||!matches_base(p.title,title))continue;
             auto dir=le(toc_.data()+0x30+i*0x40+12,4);if(dir==0xffffffff)continue;
             std::map<std::string,uint64_t> entries;std::set<uint32_t> active;walk(uint32_t(dir),"",active,entries);
             if(!entries.count("main"))continue;
-            if(!found||p.version>selected.version||(p.version==selected.version&&p.kind>=selected.kind)){selected=p;chosen=std::move(entries);found=true;}
+            const bool better=!found||(p.kind!=selected.kind?p.kind>selected.kind:(p.version!=selected.version?p.version>selected.version:(p.title>>56)==0x04&&(selected.title>>56)!=0x04));
+            if(better){selected=p;chosen=std::move(entries);found=true;}
         }
         if(!found)bad("No main module in matching program packages");
         return {selected,std::move(chosen)};
@@ -146,8 +157,8 @@ public:
     }
     std::map<std::string,uint64_t> romfs() const {
         std::vector<size_t> layers;const uint64_t title=application_title();
-        for(size_t i=0;i<inv_.packages.size();++i){auto p=inv_.packages[i];if(p.kind<=1 && (p.title&~0xfffull)==(title&~0xfffull))layers.push_back(i);}
-        if(layers.size()>8)bad("More than eight base/update layers are not supported by the current runtime");
+        for(size_t i=0;i<inv_.packages.size();++i){auto p=inv_.packages[i];if(p.kind<=1 && matches_base(p.title,title))layers.push_back(i);}
+        if(layers.size()>16)bad("More than sixteen base/update layers are not supported by the current runtime");
         std::stable_sort(layers.begin(),layers.end(),[&](size_t a,size_t b){auto x=inv_.packages[a],y=inv_.packages[b];return x.kind!=y.kind?x.kind<y.kind:x.version<y.version;});
         std::map<std::string,uint64_t> result;
         for(auto i:layers){auto dir=le(toc_.data()+0x30+i*0x40+16,4);if(dir==0xffffffff)continue;
