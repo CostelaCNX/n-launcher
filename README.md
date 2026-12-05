@@ -9,7 +9,7 @@ Nintendo Switch 2 homebrew for preparing and launching **Switch 2 NUP** backups 
 
 ## Current status
 
-- **In-app updates:** automatic startup checks and in-console installation through `0.0.35` have been validated. Game data, memory profiles and saves are preserved.
+- **In-app updates:** automatic startup checks and in-console installation through `0.0.36` have been validated. Game data, memory profiles and saves are preserved.
 - **Experimental Switch 1 NSP/XCI/NSZ support:** starting with `0.0.23` (expanded through `0.0.25` with `.nsz`, BKTR update patching, `fsp-ldr` donor inspection, extracted library scanning, flexible file/preparation deletion and NPDM donor requirements), Switch 1 `.nsp`, `.xci` and `.nsz` games (single-file and split `00`/`01`/`02`…) can be extracted on-console using your `prod.keys` and launched via **official kaiHEN 20261128.1+ LayeredFS**.
 - **Experimental status:** N Launcher remains experimental. Compatibility and validation results apply to the individual titles, host titles and features tested.
 
