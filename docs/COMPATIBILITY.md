@@ -17,7 +17,7 @@ Validation results apply to the specific titles, host/donor titles, and versions
 | **Fast Fusion** | NUP | Working | 0.0.17 | Validated on console. |
 | **Super Mario Bros. Wonder** | NUP | Working | 0.0.17 | Validated on console. |
 | **Red Dead Redemption (Nintendo Switch 2 Edition)** | Split NUP | Working | 0.0.22 | Validated on console (boots past language selection into gameplay after `nn::fs::GetEntryType` save remount and path-sanitization fixes). |
-| **Kirby Air Riders** | NUP | Working | 0.0.27 | Community-reported working on console (launched over *Hollow Knight: Silksong – Switch 2 Edition*). |
+| **Kirby Air Riders** | NUP | Working | 0.0.27 | Validated on console over *Split Fiction* (also community-reported working over *Hollow Knight: Silksong – Switch 2 Edition*). |
 | **Splatoon Raiders** | NUP | Working | 0.0.27 | Community-reported working on console (launched over *Hollow Knight: Silksong – Switch 2 Edition*). |
 | **Star Fox** | NUP | Working | 0.0.27 | Community-reported working on console (launched over *Hollow Knight: Silksong – Switch 2 Edition*). |
 | **Mario Tennis Fever** | Split NUP | Working | 0.0.31 | Validated on console through tutorial gameplay (launched over *Split Fiction*) after fixing the 2-argument `manual_lookup(NULL, name)` signature for dynamically loaded `.nro` modules. |
