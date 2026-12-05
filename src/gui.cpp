@@ -246,13 +246,13 @@ void Menu::show_mods_help(const Flow::Game& g){
     msg+=tr("Pasta: SD:","Folder: SD:")+base_rel+"/\n\n";
     msg+=english
         ?("How to add mods (works the same for Switch 1 & Switch 2):\n"
-          "1. Copy each mod's own folder (e.g. GerudoJoueuse/romfs/...) directly into:\n"
+          "1. Copy each mod's own folder (with romfs/ and/or exefs/*.ips) directly into:\n"
           "   SD:"+base_rel+"/\n"
           "   Example: SD:"+base_rel+"/GerudoJoueuse/romfs/...\n"
           "2. Reopen Y -> Game options -> Mods to see every mod in a checklist.\n"
           "3. Press A to enable or disable each mod individually without deleting files.")
         :("Como adicionar mods (funciona igual no Switch 1 e Switch 2):\n"
-          "1. Copie a pasta mãe de cada mod (ex: GerudoJoueuse/romfs/...) diretamente para dentro de:\n"
+          "1. Copie a pasta mãe de cada mod (com romfs/ e/ou exefs/*.ips) diretamente para dentro de:\n"
           "   SD:"+base_rel+"/\n"
           "   Exemplo: SD:"+base_rel+"/GerudoJoueuse/romfs/...\n"
           "2. Volte em Y -> Opções do jogo -> Mods para ver todos os mods em lista.\n"

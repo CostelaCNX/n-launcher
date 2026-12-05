@@ -78,6 +78,106 @@ def patch_runtime(out):
     patch('game.c',
           '        u32 packed = 0;\n        for (u32 i = 0; i < rom_count; i++)\n            for (u32 k = 0; k < roms[i].nfiles; k++) packed += roms[i].files[k].kind == 1;\n        for (int k = 0; k < UNPACKED; k++) unpacked[k].rom = 0, unpacked[k].file = NONE;\n        if (packed && R_SUCCEEDED(threadCreate(&unpacker, unpacker_main, NULL, NULL, 0x40000, 0x2C, -2)) && R_SUCCEEDED(threadStart(&unpacker))) unpacker_up = 1;\n        if (packed) nx2_log("[game] %u of them are kept packed in the NUP file: each is unpacked whole when it is first read%s\\n", (u64)packed,\n                            unpacker_up ? "" : " (the thread for it couldn\'t be started: they can\'t be read)");',
           '        u32 packed = 0, lz4b_files = 0;\n        for (u32 i = 0; i < rom_count; i++)\n            for (u32 k = 0; k < roms[i].nfiles; k++) {\n                if (roms[i].files[k].kind == 1) packed++;\n                else if (roms[i].files[k].kind == 4) lz4b_files++;\n            }\n        for (int k = 0; k < UNPACKED; k++) unpacked[k].rom = 0, unpacked[k].file = NONE;\n        if (packed && R_SUCCEEDED(threadCreate(&unpacker, unpacker_main, NULL, NULL, 0x40000, 0x2C, -2)) && R_SUCCEEDED(threadStart(&unpacker))) unpacker_up = 1;\n        if (packed) nx2_log("[game] %u of them are kept packed in the NUP file: each is unpacked whole when it is first read%s\\n", (u64)packed,\n                            unpacker_up ? "" : " (the thread for it couldn\'t be started: they can\'t be read)");\n        if (lz4b_files) {\n            const u64 pool_sz = nx2_lz4b_pool_size();\n            u8 *pool = nx2_big_alloc(pool_sz, 1);\n            if (!pool) {\n                nx2_log("[game] %u LZ4B block-compressed files in NUP, but no memory for %u KB streaming cache\\n", (u64)lz4b_files, pool_sz >> 10);\n                return -1;\n            }\n            nx2_lz4b_init(&lz4b_cache, pool, lz4b_nup_read, NULL);\n            nx2_log("[game] %u of them are kept block-compressed (LZ4B): streaming with %u KB cache\\n", (u64)lz4b_files, pool_sz >> 10);\n        }')
+    # Apply exefs/*.ips / *.ips32 patches from each enabled mod folder in mods_enabled (Issue #13).
+    patch('game.c',
+          'static int module_load(unsigned k, const char *name, u64 file, const char *patches_dir) {',
+          '''static char mod_patch_dirs[16][256];
+static char mod_patch_names[16][160];
+static unsigned mod_patch_hit[16];
+static unsigned mod_patch_count;
+static int module_load(unsigned k, const char *name, u64 file, const char *patches_dir) {''')
+    patch('game.c',
+          '''    if (patches_dir && bid_hex[0]) {
+        const Nx2IpsSegment segs[3] = {
+            {mem[0], size[0]},
+            {mem[1], size[1]},
+            {mem[2], size[2]},
+        };
+        const IpsLogCtx ctx = {name, bid_hex};
+        nx2_ips_apply_dir(patches_dir, build_id, img, image_size, segs, 3, ips_log_cb, (void *)&ctx);
+    }''',
+          '''    if ((patches_dir || mod_patch_count) && bid_hex[0]) {
+        const Nx2IpsSegment segs[3] = {
+            {mem[0], size[0]},
+            {mem[1], size[1]},
+            {mem[2], size[2]},
+        };
+        const IpsLogCtx ctx = {name, bid_hex};
+        if (patches_dir) nx2_ips_apply_dir(patches_dir, build_id, img, image_size, segs, 3, ips_log_cb, (void *)&ctx);
+        for (unsigned mp = 0; mp < mod_patch_count; mp++) {
+            mod_patch_hit[mp] += nx2_ips_apply_dir(mod_patch_dirs[mp], build_id, img, image_size, segs, 3, ips_log_cb, (void *)&ctx);
+        }
+    }''')
+    patch('game.c',
+          '''    char patches_dir[96] = "";
+    {
+        char candidate[96];
+        struct stat st;
+        snprintf(candidate, sizeof candidate, "sdmc:%s/exefs_patches", home);
+        if (!stat(candidate, &st) && S_ISDIR(st.st_mode)) strcpy(patches_dir, candidate);
+    }
+    static const char *const order[] = {"main", "subsdk0", "subsdk1", "subsdk2", "subsdk3", "subsdk4", "subsdk5", "subsdk6", "subsdk7", "subsdk8", "subsdk9", "sdk"};
+    for (u32 k = 0; k < sizeof order / sizeof *order; k++) {
+        const s64 file = nup_find(with_code.exefs, order[k]);
+        if (file < 0) continue;
+        if (nx2_module_count >= MODULES || module_load(nx2_module_count, order[k], (u64)file, patches_dir[0] ? patches_dir : NULL)) return -1;
+        nx2_module_count++;
+    }''',
+          '''    char patches_dir[96] = "";
+    {
+        char candidate[96];
+        struct stat st;
+        snprintf(candidate, sizeof candidate, "sdmc:%s/exefs_patches", home);
+        if (!stat(candidate, &st) && S_ISDIR(st.st_mode)) strcpy(patches_dir, candidate);
+    }
+    mod_patch_count = 0;
+    {
+        char mods_flag[8], mods_sel[512];
+        setting("mods", mods_flag, sizeof mods_flag);
+        setting("mods_enabled", mods_sel, sizeof mods_sel);
+        if (!(mods_flag[0] == '0' && mods_flag[1] == 0) && strcmp(mods_sel, "NONE") != 0 && mods_sel[0]) {
+            const char *p = mods_sel;
+            while (*p && mod_patch_count < 16) {
+                const char *bar = strchr(p, '|');
+                size_t len = bar ? (size_t)(bar - p) : strlen(p);
+                if (len > 0 && len < sizeof mod_patch_names[0]) {
+                    char mname[160], exdir[256];
+                    memcpy(mname, p, len);
+                    mname[len] = 0;
+                    if (!strcmp(mname, ".")) snprintf(exdir, sizeof exdir, "sdmc:%s/mods/exefs", home);
+                    else snprintf(exdir, sizeof exdir, "sdmc:%s/mods/%s/exefs", home, mname);
+                    struct stat st;
+                    if (!stat(exdir, &st) && S_ISDIR(st.st_mode)) {
+                        strcpy(mod_patch_dirs[mod_patch_count], exdir);
+                        strcpy(mod_patch_names[mod_patch_count], !strcmp(mname, ".") ? "mods" : mname);
+                        mod_patch_hit[mod_patch_count] = 0;
+                        mod_patch_count++;
+                    }
+                }
+                p += len + (bar ? 1 : 0);
+            }
+        }
+    }
+    static const char *const order[] = {"main", "subsdk0", "subsdk1", "subsdk2", "subsdk3", "subsdk4", "subsdk5", "subsdk6", "subsdk7", "subsdk8", "subsdk9", "sdk"};
+    for (u32 k = 0; k < sizeof order / sizeof *order; k++) {
+        const s64 file = nup_find(with_code.exefs, order[k]);
+        if (file < 0) continue;
+        if (nx2_module_count >= MODULES || module_load(nx2_module_count, order[k], (u64)file, patches_dir[0] ? patches_dir : NULL)) return -1;
+        nx2_module_count++;
+    }
+    for (unsigned mp = 0; mp < mod_patch_count; mp++) {
+        if (mod_patch_hit[mp]) continue;
+        DIR *d = opendir(mod_patch_dirs[mp]);
+        if (!d) continue;
+        for (struct dirent *e; (e = readdir(d)) != NULL;) {
+            const char *nm = e->d_name;
+            const size_t nlen = strlen(nm);
+            const int is_ips = (nlen > 4 && nm[nlen - 4] == '.' && (nm[nlen - 3] | 32) == 'i' && (nm[nlen - 2] | 32) == 'p' && (nm[nlen - 1] | 32) == 's') ||
+                               (nlen > 6 && nm[nlen - 6] == '.' && (nm[nlen - 5] | 32) == 'i' && (nm[nlen - 4] | 32) == 'p' && (nm[nlen - 3] | 32) == 's' && nm[nlen - 2] == '3' && nm[nlen - 1] == '2');
+            if (is_ips) nx2_log("[patch] %s: %s skipped (build ID doesn't match this game version)\\n", mod_patch_names[mp], nm);
+        }
+        closedir(d);
+    }''')
     # Support multi-mod selection via mods_enabled=<name1>|<name2> (with auto /romfs detection) and mods=0 / mods_enabled=NONE.
     patch('game.c',
           '    setting("modset", modset, sizeof modset);\n    {\n        char folder[FS_MAX_PATH];\n        if (modset[0]) snprintf(folder, sizeof folder, "%s/modsets/%s", home, modset);\n        else snprintf(folder, sizeof folder, "%s/mods", home);\n        roms[0].replaced = roms[0].added = 0;\n        if (!lay_card(&roms[0], fsdevGetDeviceFileSystem("sdmc"), folder, 0, 0))\n            nx2_log("[mods] sdmc:%s: %u files laid over the game\'s own, %u more that the game hasn\'t\\n", folder, (u64)roms[0].replaced, (u64)roms[0].added);\n    }',
