@@ -26,6 +26,7 @@ Validation results apply to the specific titles, host/donor titles, and versions
 | **Yoshi and the Mysterious Book** | NUP | Not working yet (graphics) | 0.0.30 | Boots and plays audio over *Split Fiction*, but renders a solid red screen upon starting gameplay. |
 | **Kirby and the Forgotten Land (Nintendo Switch 2 Edition)** | NUP | Not working yet | 0.0.27 | Community-reported black screen on launch (tested over *Hollow Knight: Silksong – Switch 2 Edition*). |
 | **Mario Kart World** | Split NUP | Not working yet (host-limited) | 0.0.17 | Initializes CPU, audio, shaders and NVN buffers, but requires a host title with at least **192 MB Remote Memory** and **64 MB System Resource** (aborts on 48–64 MB hosts). |
+| **Hyrule Warriors: Age of Imprisonment** | Split NUP | Not working yet | 0.0.33 | Initializes modules, NVN, `nn::oe`, `nn::time`, and `nn::chat` (`SetHeapSize 8602 MB` over *Split Fiction*), then exits cleanly (`ExitProcess`) right after `nn::mem::StandardAllocator::Allocate` (`main+3f04`) before reading RomFS. |
 
 ## Switch 1 (NSP / XCI / NSZ / SW1 NUP — Experimental LayeredFS)
 
