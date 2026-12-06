@@ -107,6 +107,19 @@ static int module_load(unsigned k, const char *name, u64 file, const char *patch
         for (unsigned mp = 0; mp < mod_patch_count; mp++) {
             mod_patch_hit[mp] += nx2_ips_apply_dir(mod_patch_dirs[mp], build_id, img, image_size, segs, 3, ips_log_cb, (void *)&ctx);
         }
+    }
+    // Built-in NVN graphics pool reduction (-512 MiB) for Hyrule Warriors: Age of Imprisonment v196608
+    // (04003f40232de000, build ID 659CB288B5C5B2B49853ADD616C0D5BF4EA4E1BA), based on Kupie's pool analysis
+    // in Olmectron/nx2-flow #46. Runs after user exefs_patches/mods and checks original instructions so any
+    // user-provided IPS32 override is respected automatically.
+    if (!strcmp(name, "main") && !strcmp(bid_hex, "659CB288B5C5B2B49853ADD616C0D5BF4EA4E1BA") &&
+        0x01AF1AFCu + 4u <= image_size &&
+        r32(img + 0x019EB098u) == 0xD2A45E0Cu && r32(img + 0x01AF1AFCu) == 0xF2A77409u) {
+        const u32 p0 = 0xD2A05E0Cu;  // movz x12, #0x02F0, lsl #16 (4655 -> 4143 MiB NVN child)
+        const u32 p1 = 0xF2A37409u;  // movk x9,  #0x1BA0, lsl #16 (5050 -> 4538 MiB backing pool)
+        memcpy(img + 0x019EB098u, &p0, 4);
+        memcpy(img + 0x01AF1AFCu, &p1, 4);
+        nx2_log("[patch] Hyrule Warriors: Age of Imprisonment (%s): built-in -512 MiB NVN pool fix applied (4655->4143 / 5050->4538 MiB)\\n", bid_hex);
     }''')
     patch('game.c',
           '''    char patches_dir[96] = "";
