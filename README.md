@@ -99,6 +99,13 @@ python -m pip install -r requirements-build.txt
 python tools/package_release.py
 ```
 
+For Linux or WSL, with devkitPro and [ounce-devkit](https://github.com/ouncebrew/ounce-devkit) installed (or inside ounce-devkit's Docker image). These builds use the devkit's current packages, not the pinned Windows SDK that releases are built with:
+
+```sh
+python3 -m pip install -r requirements-build.txt
+scripts/build-switch2.sh [devkitpro-root] [python]
+```
+
 No games, keys, saves or SD card logs are uploaded to CI. See [publishing a release](docs/UPDATES.md).
 
 ## Documentation
