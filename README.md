@@ -10,23 +10,24 @@ Nintendo Switch 2 homebrew for preparing and launching **Switch 2 NUP** backups 
 ## Current status
 
 - **In-app updates:** automatic startup checks and in-console installation through `0.0.38` have been validated. Game data, memory profiles and saves are preserved.
-- **Experimental Switch 1 NSP/XCI/NSZ support:** starting with `0.0.23` (expanded through `0.0.25` with `.nsz`, BKTR update patching, `fsp-ldr` donor inspection, extracted library scanning, flexible file/preparation deletion and NPDM donor requirements), Switch 1 `.nsp`, `.xci` and `.nsz` games (single-file and split `00`/`01`/`02`…) can be extracted on-console using your `prod.keys` and launched via **official kaiHEN 20261128.1+ LayeredFS**.
+- **Switch 2 NUP features:** supports raw, Zstd, **LZ4B** (streaming 64 KiB block-compressed codec 2), and **ZBIC** NSOs (up to `1024 MiB` per module), multi-base NUPs, `aoc:u` DLC isolation, unified **Multi-Mod Manager** (`mods/<ModName>/romfs/` + `exefs/*.ips`/`*.ips32`), per-game memory/GPU overrides (`<folder>/told`), and automatic built-in fixes (e.g. *Kirby and the Forgotten Land SW2* and *Hyrule Warriors: Age of Imprisonment*).
+- **Experimental Switch 1 NSP/XCI/NSZ/NUP support:** Switch 1 `.nsp`, `.xci`, `.nsz` (using your `prod.keys`) and `01...` `.nup` dumps (no `prod.keys` needed) — single-file or split `00`/`01`/`02`… — can be extracted on-console and launched via **official kaiHEN `20261201.1+` LayeredFS** (with direct SD saves via embedded `standin.nso`, pre-launch `lfs-save.bak` backup, and FAT32 split `romfs.bin` support).
 - **Experimental status:** N Launcher remains experimental. Compatibility and validation results apply to the individual titles, host titles and features tested.
 
 ## Confirmed compatibility
 
-- **Switch 2 (NUP):** 8 titles confirmed working on console (including *Pokopia*, *Orbitals*, *The Adventures of Elliot*, *Zelda: Ocarina of Time*, *Donkey Kong Bananza*, *Fast Fusion*, *Super Mario Bros. Wonder*, and *Red Dead Redemption*).
-- **Switch 1 (NSP / XCI / NSZ — LayeredFS):** 5 titles confirmed working on console (*The Legend of Zelda: Link's Awakening* + update, *Kynseed*, *Super Mario Party*, *Scott Pilgrim EX*, and *Pokémon Scarlet*).
+- **Switch 2 (NUP — Direct Loader):** **19 titles** confirmed working on console (including *Pokopia*, *Orbitals*, *The Adventures of Elliot*, *Zelda: Ocarina of Time*, *Donkey Kong Bananza*, *Fast Fusion*, *Super Mario Bros. Wonder*, *Red Dead Redemption SW2*, *Kirby Air Riders*, *Splatoon Raiders*, *Star Fox*, *Mario Tennis Fever*, *The Witcher 3 Remastered*, *Switch Sports Resort 2*, *Drag x Drive*, *PRAGMATA*, *Resident Evil 4*, *Kirby and the Forgotten Land SW2*, and *Hyrule Warriors: Age of Imprisonment*).
+- **Switch 1 (NSP / XCI / NSZ / SW1 NUP — LayeredFS):** **9 titles** confirmed working on console (*The Legend of Zelda: Link's Awakening* + update, *Kynseed*, *Super Mario Party*, *Scott Pilgrim EX*, *Pokémon Scarlet*, *Pokémon Brilliant Diamond*, *The Legend of Zelda: Breath of the Wild*, *Another Eden Begins*, and *Metroid Prime 4: Beyond SW2 Edition*).
 
 See the full, detailed table of working and tested titles (including host/donor requirements) in **[docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)**.
 
-## Switch 1 NSP / XCI support (Experimental — LayeredFS)
+## Switch 1 NSP / XCI / NSZ / NUP support (Experimental — LayeredFS)
 
-Starting with `0.0.23`, N Launcher displays Switch 1 `.nsp` and `.xci` backups (single-file or split `00`/`01`/`02`…) alongside Switch 2 NUPs with blue **`SW1 · NSP`** / **`SW1 · XCI`** badges, covers and titles.
+N Launcher displays Switch 1 `.nsp`, `.xci`, `.nsz` and `01...` `.nup` backups (single-file or split `00`/`01`/`02`…) alongside Switch 2 NUPs with blue **`SW1 · NSP`** / **`SW1 · XCI`** / **`SW1 · NSZ`** / **`SW1 · NUP`** badges, covers and titles.
 
-- **Requirements:** the **latest version of kaiHEN (`20261128.1` or newer)** active in your jailbreak (with LayeredFS enabled), your console's **`prod.keys`** placed at `/switch/prod.keys` (or `/switch/n-launcher/prod.keys`), and a compatible Switch 1 donor title (installed or game card, e.g. **Pokémon Sword**). On a **FAT32** SD card, a `romfs.bin` of 4 GiB or more is written as a folder of parts (`romfs.bin/00`, `01`, …), which needs **kaiHEN `20261201` or newer**; an **exFAT** card keeps it as one file.
-- **Choosing a donor host:** press **Y → Donor (LayeredFS)** on any Switch 1 title to select a specific donor host (or leave on **Automatic**). Exploit entrypoints (`SmileBASIC 4`, `Seedsow Lullaby`), `Pokémon HOME` and incompatible Switch 2 Editions are automatically protected from being used as donors.
-- **How saves work:** before launching, N Launcher backs up the donor title's save to `sdmc:/nx2/.donor-saves/<donor_id>/` and swaps in the Switch 1 game's own save from `sdmc:/switch/n-launcher/<title_id>/lfs-save/`. Your Switch 1 game's save follows the game even if you later change donor hosts.
+- **Requirements:** **official kaiHEN `20261201.1` or newer** (recommended for `romfs.replace`, `main.npdm` overrides, `standin.nso` direct SD saves, and FAT32 split `romfs.bin`; `20261128.1` minimum), your console's **`prod.keys`** placed at `/switch/prod.keys` or `/switch/n-launcher/prod.keys` (not required for `01...` `.nup` dumps), and a compatible Switch 1 donor title (installed or game card, e.g. **Pokémon Legends: Arceus** or **Pokémon Sword**). On a **FAT32** SD card, a `romfs.bin` of 4 GiB or more is written as a folder of parts (`romfs.bin/00`, `01`, …); an **exFAT** card keeps it as one file.
+- **Choosing a donor host:** press **Y → Donor (LayeredFS)** on any Switch 1 title to select a specific donor host (or leave on **Automatic**). Exploit entrypoints (`SmileBASIC 4`, `Seedsow Lullaby`, `Civilization VII`), `Pokémon HOME` and `Pokémon Legends: Z-A` are automatically protected from being used as donors.
+- **How saves work:** with **Stand-in + SD saves: On** (default on `kaiHEN 20261201.1+`), the game reads and writes directly to `sdmc:/switch/n-launcher/<title_id>/lfs-save/` without touching the donor's save, and N Launcher creates an automatic `lfs-save.bak` backup before each launch. In donor-swap mode, N Launcher backs up the donor title's save to `sdmc:/nx2/.donor-saves/<donor_id>/` and swaps in the game's own save.
 
 > [!IMPORTANT]
 > **ALWAYS reopen N Launcher after closing a Switch 1 (LayeredFS) game!**
@@ -49,7 +50,7 @@ The application interface supports **Português** and **English**, switchable an
 | **− — Folder** | Choose the folder containing your NUPs. The selection is saved; games do not need to be moved. |
 | **D-pad** | Navigate the library. |
 | **A — Play** | Verify and prepare the required data, then start the generic loader. |
-| **Y — Options** | Open per-game memory settings (Switch 2 NUP), choose the LayeredFS donor host (Switch 1 NSP/XCI), prepare without launching, inspect a file or view logs. |
+| **Y — Options** | Open per-game memory/GPU settings (Switch 2 NUP), toggle **Direct loader ↔ LayeredFS**, manage **Mods** (`romfs/` + `exefs/*.ips`/`*.ips32`), choose the LayeredFS donor host & `Stand-in` mode (Switch 1), prepare without launching, inspect a file or view logs. |
 | **X — Refresh** | Refresh the library. |
 | **L — App settings** | Toggle startup update checks, switch language (Português / English), or opt into the **Test (Beta)** update channel. |
 | **R — Updates** | Check for and install public N Launcher releases. |
@@ -59,11 +60,13 @@ The main NRO includes the loader. No Python installation, compiler or DLLs are n
 
 Self-contained NUPs marked as updates can also be prepared, following the runtime's behavior. An incomplete update still requires its missing files; N Launcher does not supply them.
 
-The preparer supports LZ4 and ZBIC-compressed NSO segments. ZBIC uses the pinned runtime transcoder, followed by Zstandard decoding and the existing segment hash checks, validated on the console with Zelda: Ocarina of Time (six-part split NUP).
+The preparer and runtime support raw, Zstd, **LZ4B** (streaming 64 KiB block-compressed codec 2), LZ4, and **ZBIC**-compressed NSO segments (up to `1024 MiB` per module). ZBIC uses the pinned runtime transcoder, followed by Zstandard decoding and the existing segment hash checks, validated on the console with *The Legend of Zelda: Ocarina of Time* (six-part split NUP).
 
-## Per-game memory settings
+## Per-game memory settings & Mods
 
-Open **Y → Per-game memory** to adjust the memory reported to the game and the loader's initial reservation. Use left/right to change values, **A** to save, **X** to restore **Automatic** and **B** to cancel. Profiles are keyed by title ID and preserve the other fields in `game.cfg`, including the save slot.
+Open **Y → Per-game memory** to adjust the memory reported to the game (synced directly to `<folder>/told` when manual, and cleared when reset to **Automatic**), the loader's initial reservation, and optional GPU memory override. Use left/right to change values, **A** to save, **X** to restore **Automatic** and **B** to cancel. Profiles are keyed by title ID and preserve the other fields in `game.cfg`, including the save slot.
+
+Open **Y → Mods** on any Switch 2 or Switch 1 title to enable or disable individual mods placed under `/switch/n-launcher/<ID>/mods/<ModName>/` (automatically detecting `romfs/` and `exefs/*.ips` / `*.ips32` patches).
 
 The default remains **Automatic**, preserving the configuration validated with Pokopia. Reserving more memory for the loader leaves less for the game, while reporting too much memory to a game may prevent it from starting. These settings apply to execution; they do not speed up cache decompression. Preparation uses bounded buffers. See [memory settings and limits](docs/MEMORY_PROFILES.md).
 
@@ -138,6 +141,7 @@ Maintained by **David Kalil Braga ([@davidkalil10](https://github.com/davidkalil
 - [kaiHEN](https://github.com/ouncebrew/kaihen), [ounce-devkit](https://github.com/ouncebrew/ounce-devkit), [libounce](https://github.com/ouncebrew/libounce) and devkitPro: homebrew environment, loader, SDK, allocators and tools. HTTPS uses the console's native TLS service.
 - [Zstandard](https://github.com/facebook/zstd): decoder 1.5.7, BSD-3-Clause.
 - [Noto Sans](https://github.com/google/fonts/tree/main/ofl/notosans): font, SIL Open Font License 1.1. Pillow is a build-only dependency.
+- Community contributors: special thanks to **[@chinchila](https://github.com/chinchila)** (FAT32 split `romfs.bin` support in PR #18, Linux/WSL build script, and *Kirby and the Forgotten Land SW2* validation in #17), **Kupie** (*Hyrule Warriors: Age of Imprisonment* startup memory pool analysis in `nx2-flow #46`), and everyone reporting issues and testing games on real Switch 2 hardware.
 - Eden-NX2 and David's earlier ports: toolchain and lifecycle references; no Eden emulation code was copied.
 
 The original core and MIT runtime retain their permissive licenses. The combined graphical application is GPL-2.0-or-later, with corresponding source in this repository. Full notices are preserved under `third_party/` and included in the release ZIP. Use your own backups; validation of one title does not establish general compatibility.
