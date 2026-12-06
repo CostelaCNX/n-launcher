@@ -6,6 +6,7 @@
 #include "nx2link/version.hpp"
 #include <algorithm>
 #include <cstdio>
+#include <fstream>
 #include <sstream>
 #include <filesystem>
 #include <stdexcept>
