@@ -34,6 +34,13 @@ void save_memory(const Flow::Game& game,const nx2link::MemoryProfile& memory){
     bool existed=std::filesystem::exists(file);if(existed){std::filesystem::remove(backup);std::filesystem::rename(file,backup);}
     try{std::filesystem::rename(temporary,file);}catch(...){if(existed)std::filesystem::rename(backup,file);throw;}
     std::error_code ec;std::filesystem::remove(backup,ec);
+    auto told_path=std::filesystem::u8path(Flow::OnCard(game.Folder()+"/told"));
+    if(memory.game_mb){
+        std::ofstream tf(told_path,std::ios::binary|std::ios::trunc);
+        if(tf)tf<<memory.game_mb<<"\n";
+    }else{
+        std::filesystem::remove(told_path,ec);
+    }
 }
 std::string parent(std::string p){auto n=p.find_last_of('/');return n==0?"/":p.substr(0,n);}
 bool sw1_extracted(const Flow::Game& g){return !g.id.empty()&&Flow::Exists(g.Folder()+"/game/info.txt");}
