@@ -232,6 +232,24 @@ static int module_load(unsigned k, const char *name, u64 file, const char *patch
     patch('rom.c',
           '    } else if (cmd != 6 && cmd != 7 && cmd != 11 && cmd != 12 && cmd != 50) {',
           '    } else if (cmd != 50 && (count == 0 || (cmd != 6 && cmd != 7 && cmd != 11 && cmd != 12))) {')
+    # Auto-apply reported memory 8960 MB for Kirby and the Forgotten Land SW2 Edition (04004d300c5ae001, Issue #17 by @chinchila)
+    # when no manual <folder>/told override is present.
+    patch('main.c',
+          '''                FILE *t = fopen(NX2_F("told"), "rb");
+                if (t) {
+                    unsigned long long mb = 0;
+                    if (fscanf(t, "%llu", &mb) == 1 && mb >= 512) most = mb << 20;
+                    fclose(t);
+                }''',
+          '''                FILE *t = fopen(NX2_F("told"), "rb");
+                if (t) {
+                    unsigned long long mb = 0;
+                    if (fscanf(t, "%llu", &mb) == 1 && mb >= 512) most = mb << 20;
+                    fclose(t);
+                } else if (nx2_game_title_id == 0x04004d300c5ae001ull && most < (8960ull << 20)) {
+                    most = 8960ull << 20;
+                    nx2_log("[nx2] Kirby and the Forgotten Land SW2 (04004d300c5ae001): defaulting reported memory to 8960 MB\\n");
+                }''')
     # Start with 1536 MiB initial room so titles with >1 GiB static .bss work on Automatic; unused room is returned to the kernel.
     patch('main.c','            u64 room = 1024;','            u64 room = 1536;')
     # Game language override (passed as lang=<code> from N Launcher Settings, e.g. lang=es-419 or lang=pt-BR).
