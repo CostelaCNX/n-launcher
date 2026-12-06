@@ -24,3 +24,7 @@ Adotar /switch/n-launcher e migrar por rename, sem duplicar cache. Preservar dad
 ## 2026-11-26 — NUP autocontido marcado como atualização
 
 Alinhar preflight e cache ao loader genérico: não exigir rótulo kind=0 se há aplicação kind=1 utilizável. Manter seleção por família, ordenação e validações de hash/NSO. Não alterar o NUP, inventar uma base ou prometer completude de atualizações isoladas. Preparação válida não comprova execução.
+
+## 2026-12-06 — RomFS de 4 GiB ou mais em cartão FAT32
+
+FAT32 não guarda arquivo de 4 GiB ou mais. Quando o cartão recusa o tamanho (sonda `can_create_large_file`), a extração LayeredFS grava `romfs.bin` como pasta de partes `00`, `01`, … de até 0xFFFF0000 bytes (`PartedFile`), formato lido como uma imagem pelo LayeredFS do kaiHEN 20261201+ (`layeredfs/romfs_image.hpp`, até 64 partes, nenhuma vazia). Vale para NUP, NSP/XCI com update BKTR ou completo, NSZ e as seções temporárias de NSZ (lidas de volta por `Input`). NSP base em FAT32 mantém os arquivos soltos em `romfs/` quando cada arquivo cabe, como antes; só usa partes quando um arquivo isolado passa de 4 GiB. Cartão exFAT continua com `romfs.bin` único. Com partes, o início exige kaiHEN 20261201+ e não usa o `nx2.ini` do fork (ele nomeia um arquivo de imagem); os arquivos vão para a pasta do kaiHEN por rename, como antes. Tudo fica no SD. Testes sintéticos no host cobrem a escrita e releitura das partes; execução no console ainda não validada.

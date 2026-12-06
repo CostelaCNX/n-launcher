@@ -3,6 +3,7 @@
 #include "nx2link/input.hpp"
 #include <array>
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -53,7 +54,8 @@ struct Sw1ExtractInfo {
 
 using Sw1Progress = std::function<void(const std::string&, double)>;
 
-// Extracts single or split (00, 01, ...) NSP/NSZ/XCI into out_dir (exefs/ + romfs.bin or loose romfs/ for >=4GiB FAT32).
+// Extracts single or split (00, 01, ...) NSP/NSZ/XCI into out_dir (exefs/ + romfs.bin; on a FAT32 card, an image of 4 GiB or
+// more becomes loose romfs/ files when each fits, else a romfs.bin folder of parts, see PartedFile).
 // If update_input is provided (single or split update NSP), uses the update's ExeFS and applies its BKTR patch over base RomFS.
 // If out_dir/info.txt already exists and force_reextract is false, reuses the extracted game folder immediately.
 bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::filesystem::path& out_dir,
@@ -61,10 +63,39 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
                              const Input* update_input = nullptr, bool force_reextract = false);
 
 // Extracts a single or split (00, 01, ...) 01... NUP (Switch 1 or nvdrv-based Switch 2 Edition) into out_dir
-// (exefs/ + stubs + romfs.bin + info.txt) for LayeredFS launching. Does not require prod.keys.
+// (exefs/ + stubs + romfs.bin + info.txt; romfs.bin a folder of parts on a FAT32 card when 4 GiB or more) for LayeredFS
+// launching. Does not require prod.keys.
 bool extract_nup_for_layered(const Input& input, const std::filesystem::path& out_dir,
                              Sw1ExtractInfo& info, const Sw1Progress& progress, std::string& error,
                              bool force_reextract = false);
+
+// One output stream written as a single file, or as the parts of a folder (path/00, path/01, ...), each at most part_size
+// bytes, for FAT32 cards, which hold no file of 4 GiB or more. kaiHEN 20261201+ LayeredFS reads a romfs.bin folder of
+// parts as one image, and Input reads such a folder back as one stream. A part after the first is opened only when bytes
+// arrive for it, so a written stream never ends with an empty part (kaiHEN refuses an image with one).
+class PartedFile {
+public:
+    static constexpr uint64_t kFat32PartSize = 0xFFFF0000ull;
+    static constexpr unsigned kMaxParts = 64;  // kaiHEN's MaxRomfsImageParts
+    PartedFile() = default;
+    ~PartedFile();
+    PartedFile(const PartedFile&) = delete;
+    PartedFile& operator=(const PartedFile&) = delete;
+    // part_size 0: one file at path. Otherwise path becomes a folder (anything there before is removed).
+    bool open(const std::filesystem::path& path, uint64_t part_size, bool unbuffered = false);
+    bool write(const void* data, size_t size);
+    bool close();
+    unsigned parts() const { return parts_; }
+private:
+    bool next_part();
+    std::filesystem::path path_;
+    uint64_t part_size_ = 0, in_part_ = 0;
+    unsigned parts_ = 0;
+    bool unbuffered_ = false, failed_ = false;
+    std::FILE* fp_ = nullptr;
+};
+// 0 when a file of size bytes can be made at path; else the part size to store it as a folder of parts (a FAT32 card).
+uint64_t parted_size_for(const std::filesystem::path& path, uint64_t size);
 
 // Reads an already-extracted game folder (info.txt + main.npdm fallback for NPDM requirements).
 bool read_extracted_sw1_info(const std::filesystem::path& game_dir, Sw1ExtractInfo& info);

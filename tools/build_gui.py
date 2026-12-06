@@ -7,6 +7,7 @@ sys.path.insert(0,str(ROOT/'tools'))
 from prepare_flow import prepare
 from prepare_zbic import prepare as prepare_zbic
 from bake_ui_font import bake
+EXE='.exe' if os.name=='nt' else ''  # (the SDK's tools: Windows builds carry the suffix)
 
 def main():
     p=argparse.ArgumentParser();p.add_argument('--compiler',required=True);p.add_argument('--preview',action='store_true');p.add_argument('--sdk');p.add_argument('--support',default='');p.add_argument('--allocator',choices=['newlib','mimalloc'],default='newlib');a=p.parse_args()
@@ -36,7 +37,7 @@ def main():
         flags+=['-fPIE','-ffunction-sections','-fdata-sections','-mcpu=cortex-a78c+crypto','-mtp=soft','-ftls-model=local-exec','-D__SWITCH__','-D__SWITCH2__',f'-specs={sdk}/libounce/switch.specs','-isystem',f'{sdk}/libounce/include','-Ithird_party/zstd','-Ibuild/generated']
         # The single user-facing NRO carries its own generic loader; no game-specific build.
         blob=out/'runtime_blob.S';blob.write_text('.section .rodata.nl_runtime,"a"\n.balign 16\n.global nl_runtime_begin\n.global nl_runtime_end\nnl_runtime_begin:\n.incbin "dist/n-launcher-game.nro"\nnl_runtime_end:\n',encoding='ascii')
-        obj=out/'runtime_blob.o';cc=Path(a.compiler).with_name('aarch64-none-elf-gcc.exe')
+        obj=out/'runtime_blob.o';cc=Path(a.compiler).with_name('aarch64-none-elf-gcc'+EXE)
         run([cc,'-c',blob,'-o',obj])
         generated=prepare_zbic();zbic_obj=out/'zbic.o'
         run([cc,'-c','-O2','-fPIE','-mcpu=cortex-a78c+crypto','-mtp=soft','-ffunction-sections','-fdata-sections','-DNX2_LOADER',generated,'-o',zbic_obj])
@@ -48,12 +49,12 @@ def main():
             raise RuntimeError('Frontend allocator does not match requested newlib baseline')
         print('Frontend allocator:',a.allocator)
         version=(ROOT/'include/nx2link/version.hpp').read_text().split('"')[1]
-        run([f'{sdk}/tools/bin/nacptool.exe','--create','N Launcher','David Kalil Braga',version,out/'app.nacp'])
+        run([f'{sdk}/tools/bin/nacptool{EXE}','--create','N Launcher','David Kalil Braga',version,out/'app.nacp'])
         from PIL import Image,ImageDraw,ImageFont
         icon=Image.new('RGB',(256,256),(12,17,25));draw=ImageDraw.Draw(icon);draw.rounded_rectangle((28,28,228,228),radius=56,fill=(80,226,184))
         font=ImageFont.truetype(str(ROOT/'third_party/noto-sans/NotoSans.ttf'),164);draw.text((128,119),'N',font=font,anchor='mm',fill=(12,17,25));icon.save(out/'icon.jpg',quality=95)
         nro=ROOT/'dist/n-launcher.nro'
-        run([f'{sdk}/tools/bin/elf2nro.exe',elf,nro,f'--nacp={out}/app.nacp',f'--icon={out}/icon.jpg'])
+        run([f'{sdk}/tools/bin/elf2nro{EXE}',elf,nro,f'--nacp={out}/app.nacp',f'--icon={out}/icon.jpg'])
         run([sys.executable,'tools/verify_switch2_package.py',nro,mapfile])
         print(nro)
 if __name__=='__main__':main()

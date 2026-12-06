@@ -806,20 +806,15 @@ bool stream_ctr_to_file(CachedReader& reader, uint64_t nca_base, uint64_t rel_of
                         std::vector<uint8_t>& buf, std::vector<uint8_t>& tmp,
                         uint64_t& done_bytes, uint64_t total_bytes, uint32_t& files_done, bool count_files,
                         uint64_t& last_report_bytes, const Sw1Progress& progress,
-                        const std::string& label, std::string& error, bool encrypted = true) {
-#ifdef _WIN32
-    FILE* out = _wfopen(dst.c_str(), L"wb");
-#else
-    FILE* out = std::fopen(dst.c_str(), "wb");
-#endif
-    if (!out) { error = "Falha ao criar arquivo: " + dst.filename().u8string(); return false; }
+                        const std::string& label, std::string& error, bool encrypted = true, uint64_t part_size = 0) {
+    PartedFile out;
+    if (!out.open(dst, part_size)) { error = "Falha ao criar arquivo: " + dst.filename().u8string(); return false; }
     const size_t chunk = buf.size();
     uint64_t pos = 0;
     while (pos < size) {
         const size_t take = static_cast<size_t>(std::min<uint64_t>(chunk, size - pos));
         read_ctr_cached(reader, nca_base, rel_off + pos, key, upper_ctr, buf.data(), take, tmp, encrypted);
-        if (std::fwrite(buf.data(), 1, take, out) != take) {
-            std::fclose(out);
+        if (!out.write(buf.data(), take)) {
             error = "Falha ao gravar no SD (espaço insuficiente ou limite FAT32?)";
             return false;
         }
@@ -831,7 +826,7 @@ bool stream_ctr_to_file(CachedReader& reader, uint64_t nca_base, uint64_t rel_of
                      double(done_bytes) / double(total_bytes));
         }
     }
-    if (std::fclose(out) != 0) {
+    if (!out.close()) {
         error = "Falha ao fechar arquivo gravado no SD";
         return false;
     }
@@ -1095,8 +1090,8 @@ void collect_tickets(const Input& input, const std::vector<Entry>& entries,
 
 #ifdef __SWITCH2__
 bool decompress_ncz_ranges(CachedReader& reader, const Entry& ncz_entry,
-                           uint64_t r0_off, uint64_t r0_sz, std::vector<uint8_t>* r0_vec, FILE* r0_file,
-                           uint64_t r1_off, uint64_t r1_sz, FILE* r1_file,
+                           uint64_t r0_off, uint64_t r0_sz, std::vector<uint8_t>* r0_vec, PartedFile* r0_file,
+                           uint64_t r1_off, uint64_t r1_sz, PartedFile* r1_file,
                            uint64_t& done_bytes, uint64_t total_bytes, uint64_t& last_report_bytes,
                            const Sw1Progress& progress, const std::string& label, std::string& error) {
     if (ncz_entry.size < 0x4010) { error = "Arquivo NCZ truncado"; return false; }
@@ -1142,7 +1137,7 @@ bool decompress_ncz_ranges(CachedReader& reader, const Entry& ncz_entry,
             const uint64_t s0 = std::max(seg_start, r0_off), s1 = std::min(seg_end, r0_off + r0_sz);
             const size_t wn = static_cast<size_t>(s1 - s0);
             if (r0_vec) std::memcpy(r0_vec->data() + (s0 - r0_off), ptr + (s0 - seg_start), wn);
-            if (r0_file && std::fwrite(ptr + (s0 - seg_start), 1, wn, r0_file) != wn) {
+            if (r0_file && !r0_file->write(ptr + (s0 - seg_start), wn)) {
                 error = "Falha ao gravar arquivo descomprimido do NSZ (cartão cheio?)";
                 ok = false;
                 return;
@@ -1152,7 +1147,7 @@ bool decompress_ncz_ranges(CachedReader& reader, const Entry& ncz_entry,
         if (r1_sz > 0 && seg_end > r1_off && seg_start < r1_off + r1_sz) {
             const uint64_t s0 = std::max(seg_start, r1_off), s1 = std::min(seg_end, r1_off + r1_sz);
             const size_t wn = static_cast<size_t>(s1 - s0);
-            if (r1_file && std::fwrite(ptr + (s0 - seg_start), 1, wn, r1_file) != wn) {
+            if (r1_file && !r1_file->write(ptr + (s0 - seg_start), wn)) {
                 error = "Falha ao gravar arquivo descomprimido do NSZ (cartão cheio?)";
                 ok = false;
                 return;
@@ -1256,6 +1251,75 @@ bool unpack_exefs_buffer(const std::vector<uint8_t>& exefs_buf, const std::files
 #endif
 
 } // namespace
+
+PartedFile::~PartedFile() {
+    if (fp_) std::fclose(fp_);
+}
+
+bool PartedFile::open(const std::filesystem::path& path, uint64_t part_size, bool unbuffered) {
+    std::error_code ec;
+    if (fp_) return false;
+    path_ = path;
+    part_size_ = part_size;
+    unbuffered_ = unbuffered;
+    parts_ = 0;
+    in_part_ = 0;
+    failed_ = false;
+    std::filesystem::remove_all(path, ec);  // (a file or an earlier folder of parts)
+    if (part_size && !std::filesystem::create_directory(path, ec)) return false;
+    return next_part();
+}
+
+bool PartedFile::next_part() {
+    if (fp_) {
+        const bool closed = std::fclose(fp_) == 0;
+        fp_ = nullptr;
+        if (!closed) { failed_ = true; return false; }
+    }
+    if (part_size_ && parts_ >= kMaxParts) { failed_ = true; return false; }
+    std::filesystem::path p = path_;
+    if (part_size_) {
+        char name[12];
+        std::snprintf(name, sizeof name, "%02u", parts_);
+        p /= name;
+    }
+#ifdef _WIN32
+    fp_ = _wfopen(p.c_str(), L"wb");
+#else
+    fp_ = std::fopen(p.c_str(), "wb");
+#endif
+    if (!fp_) { failed_ = true; return false; }
+    if (unbuffered_) std::setvbuf(fp_, nullptr, _IONBF, 0);
+    ++parts_;
+    in_part_ = 0;
+    return true;
+}
+
+bool PartedFile::write(const void* data, size_t size) {
+    const auto* src = static_cast<const uint8_t*>(data);
+    while (size && !failed_) {
+        if (part_size_ && in_part_ == part_size_ && !next_part()) return false;
+        const size_t take = part_size_ ? size_t(std::min<uint64_t>(size, part_size_ - in_part_)) : size;
+        if (!fp_ || std::fwrite(src, 1, take, fp_) != take) { failed_ = true; return false; }
+        src += take;
+        size -= take;
+        in_part_ += take;
+    }
+    return !failed_;
+}
+
+bool PartedFile::close() {
+    bool ok = !failed_;
+    if (fp_) {
+        ok = std::fclose(fp_) == 0 && ok;
+        fp_ = nullptr;
+    }
+    return ok;
+}
+
+uint64_t parted_size_for(const std::filesystem::path& path, uint64_t size) {
+    return can_create_large_file(path, size) ? 0 : PartedFile::kFat32PartSize;
+}
 
 bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::filesystem::path& out_dir,
                              Sw1ExtractInfo& info, const Sw1Progress& progress, std::string& error,
@@ -1458,7 +1522,7 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
     // to avoid Horizon OS fsFsRenameDirectory I/O errors on large extracted folders.
     fs::remove(out_dir / "info.txt", ec);
     fs::remove_all(out_dir / "exefs", ec);
-    fs::remove(out_dir / "romfs.bin", ec);
+    fs::remove_all(out_dir / "romfs.bin", ec);
     fs::remove_all(out_dir / "romfs", ec);
     fs::create_directories(out_dir / "exefs", ec);
     const fs::path& stage = out_dir;
@@ -1494,22 +1558,20 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
 #ifdef __SWITCH2__
             if (exefs_size > (256u << 20)) { error = "ExeFS muito grande para NCZ"; fs::remove_all(stage, ec); return false; }
             const fs::path romfs_bin = stage / "romfs.bin";
-            if (romfs_sec >= 0 && romfs_size >= 0x50 && !can_create_large_file(romfs_bin, romfs_size)) {
-                error = "NSZ >= 4 GiB requer cartão exFAT";
-                fs::remove_all(stage, ec);
-                return false;
-            }
-            FILE* romfs_out = nullptr;
+            PartedFile romfs_file;
+            PartedFile* romfs_out = nullptr;
             if (romfs_sec >= 0 && romfs_size >= 0x50) {
-                romfs_out = std::fopen(romfs_bin.c_str(), "wb");
-                if (!romfs_out) { error = "Falha ao criar romfs.bin"; fs::remove_all(stage, ec); return false; }
+                if (!romfs_file.open(romfs_bin, parted_size_for(romfs_bin, romfs_size))) {
+                    error = "Falha ao criar romfs.bin"; fs::remove_all(stage, ec); return false;
+                }
+                romfs_out = &romfs_file;
             }
             std::vector<uint8_t> exefs_buf;
             if (progress) progress(fmt_progress("Descomprimindo NSZ", 0, total_bytes, 0), 0.0);
             const bool ok_ncz = decompress_ncz_ranges(reader, prog_entry, exefs_off, exefs_size, &exefs_buf, nullptr,
                                                       romfs_sec >= 0 ? romfs_off : 0, romfs_sec >= 0 ? romfs_size : 0, romfs_out,
                                                       done_bytes, total_bytes, last_report_bytes, progress, "Descomprimindo NSZ", error);
-            if (romfs_out && std::fclose(romfs_out) != 0) { error = "Falha ao fechar romfs.bin"; fs::remove_all(stage, ec); return false; }
+            if (romfs_out && !romfs_out->close()) { error = "Falha ao fechar romfs.bin"; fs::remove_all(stage, ec); return false; }
             if (!ok_ncz || !unpack_exefs_buffer(exefs_buf, stage, info, error)) {
                 fs::remove_all(stage, ec);
                 return false;
@@ -1526,8 +1588,8 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
         fs::create_directories(stage, ec);
         const fs::path base_tmp_path = stage / "base_sec.tmp";
         const fs::path upd_tmp_path = stage / "upd_sec.tmp";
-        fs::remove(base_tmp_path, ec);
-        fs::remove(upd_tmp_path, ec);
+        fs::remove_all(base_tmp_path, ec);
+        fs::remove_all(upd_tmp_path, ec);
         std::unique_ptr<Input> base_tmp_in, upd_tmp_in;
         std::unique_ptr<CachedReader> base_tmp_r, upd_tmp_r;
         bool use_base_tmp = false, use_upd_tmp = false;
@@ -1536,23 +1598,28 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
         if (has_upd && (prog_is_ncz || upd_is_ncz)) {
 #ifdef __SWITCH2__
             if (prog_is_ncz && romfs_sec >= 0 && upd_is_bktr) {
-                FILE* bf = std::fopen(base_tmp_path.c_str(), "wb");
-                if (!bf) { error = std::string("Falha ao criar base_sec.tmp (") + std::strerror(errno) + ")"; fs::remove_all(stage, ec); return false; }
+                PartedFile bf;
+                if (!bf.open(base_tmp_path, parted_size_for(base_tmp_path, romfs_sec_size))) {
+                    error = std::string("Falha ao criar base_sec.tmp (") + std::strerror(errno) + ")"; fs::remove_all(stage, ec); return false;
+                }
                 uint64_t bdone = 0, blast = 0;
                 if (progress) progress(fmt_progress("Descomprimindo Base (NSZ)", 0, romfs_sec_size, 0), 0.0);
-                const bool bok = decompress_ncz_ranges(reader, prog_entry, romfs_sec_base, romfs_sec_size, nullptr, bf,
+                const bool bok = decompress_ncz_ranges(reader, prog_entry, romfs_sec_base, romfs_sec_size, nullptr, &bf,
                                                        0, 0, nullptr, bdone, romfs_sec_size, blast, progress, "Descomprimindo Base (NSZ)", error);
-                if (std::fclose(bf) != 0 || !bok) { fs::remove_all(stage, ec); return false; }
+                if (!bf.close() || !bok) { fs::remove_all(stage, ec); return false; }
                 base_tmp_in = std::make_unique<Input>(base_tmp_path);
                 base_tmp_r = std::make_unique<CachedReader>(*base_tmp_in);
                 use_base_tmp = true;
             }
             if (upd_is_ncz) {
                 if (upd_exefs_size > (256u << 20)) { error = "ExeFS do update NSZ muito grande"; fs::remove_all(stage, ec); return false; }
-                FILE* uf = nullptr;
+                PartedFile uf_file;
+                PartedFile* uf = nullptr;
                 if (upd_romfs_sec >= 0 && upd_romfs_sec_size > 0) {
-                    uf = std::fopen(upd_tmp_path.c_str(), "wb");
-                    if (!uf) { error = std::string("Falha ao criar upd_sec.tmp (") + std::strerror(errno) + ")"; fs::remove_all(stage, ec); return false; }
+                    if (!uf_file.open(upd_tmp_path, parted_size_for(upd_tmp_path, upd_romfs_sec_size))) {
+                        error = std::string("Falha ao criar upd_sec.tmp (") + std::strerror(errno) + ")"; fs::remove_all(stage, ec); return false;
+                    }
+                    uf = &uf_file;
                 }
                 uint64_t udone = 0, ulast = 0;
                 const uint64_t utot = upd_exefs_size + (uf ? upd_romfs_sec_size : 0);
@@ -1560,7 +1627,7 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
                 const bool uok = decompress_ncz_ranges(upd_raw_r, upd_entry, upd_exefs_off, upd_exefs_size, &upd_ncz_exefs, nullptr,
                                                        uf ? upd_romfs_sec_base : 0, uf ? upd_romfs_sec_size : 0, uf,
                                                        udone, utot, ulast, progress, "Descomprimindo Update (NSZ)", error);
-                if (uf && std::fclose(uf) != 0) { fs::remove_all(stage, ec); return false; }
+                if (uf && !uf->close()) { fs::remove_all(stage, ec); return false; }
                 if (!uok) { fs::remove_all(stage, ec); return false; }
                 if (uf) {
                     upd_tmp_in = std::make_unique<Input>(upd_tmp_path);
@@ -1642,11 +1709,7 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
         if (has_upd && upd_romfs_sec >= 0 && upd_romfs_size >= 0x50 && upd_is_bktr) {
             if (romfs_sec < 0) { error = "Update BKTR exige RomFS do jogo base"; fs::remove_all(stage, ec); return false; }
             const fs::path romfs_bin = stage / "romfs.bin";
-            if (!can_create_large_file(romfs_bin, upd_romfs_size)) {
-                error = "Update >= 4 GiB requer cartão exFAT";
-                fs::remove_all(stage, ec);
-                return false;
-            }
+            const uint64_t part_size = parted_size_for(romfs_bin, upd_romfs_size);
             CachedReader& br = use_base_tmp ? *base_tmp_r : reader;
             const uint64_t b_nca = use_base_tmp ? 0 : prog_entry.offset;
             const uint64_t b_sec = use_base_tmp ? 0 : romfs_sec_base;
@@ -1665,26 +1728,23 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
                 return false;
             }
             info.romfs_is_dir = false;
-            if (progress) progress(fmt_progress("Aplicando Update (RomFS)", done_bytes, total_bytes, 0), double(done_bytes) / double(total_bytes));
-#ifdef _WIN32
-            FILE* out = _wfopen(romfs_bin.c_str(), L"wb");
-#else
-            FILE* out = std::fopen(romfs_bin.c_str(), "wb");
-#endif
-            if (!out) { error = "Falha ao criar romfs.bin"; fs::remove_all(stage, ec); return false; }
+            const char* label = part_size ? "Aplicando Update (RomFS em partes, FAT32)" : "Aplicando Update (RomFS)";
+            if (progress) progress(fmt_progress(label, done_bytes, total_bytes, 0), double(done_bytes) / double(total_bytes));
+            PartedFile out;
+            if (!out.open(romfs_bin, part_size)) { error = "Falha ao criar romfs.bin"; fs::remove_all(stage, ec); return false; }
             uint64_t pos = 0;
             while (pos < upd_romfs_size) {
                 const size_t take = static_cast<size_t>(std::min<uint64_t>(buf.size(), upd_romfs_size - pos));
                 if (!bktr.read(upd_romfs_rel_off + pos, buf.data(), take,
                                br, b_nca, b_sec, body_key, base_rctr, b_enc,
                                ur, u_nca, u_sec, upd_key, upd_rctr, u_enc, tmp)) {
-                    std::fclose(out);
+                    out.close();
                     error = "Falha ao ler trecho BKTR do update";
                     fs::remove_all(stage, ec);
                     return false;
                 }
-                if (std::fwrite(buf.data(), 1, take, out) != take) {
-                    std::fclose(out);
+                if (!out.write(buf.data(), take)) {
+                    out.close();
                     error = "Falha ao gravar romfs.bin (cartão cheio?)";
                     fs::remove_all(stage, ec);
                     return false;
@@ -1693,10 +1753,10 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
                 done_bytes += take;
                 if (progress && total_bytes > 0 && (done_bytes - last_report_bytes >= (4u << 20) || done_bytes >= total_bytes)) {
                     last_report_bytes = done_bytes;
-                    progress(fmt_progress("Aplicando Update (RomFS)", done_bytes, total_bytes, 0), double(done_bytes) / double(total_bytes));
+                    progress(fmt_progress(label, done_bytes, total_bytes, 0), double(done_bytes) / double(total_bytes));
                 }
             }
-            if (std::fclose(out) != 0) { error = "Falha ao fechar romfs.bin"; fs::remove_all(stage, ec); return false; }
+            if (!out.close()) { error = "Falha ao fechar romfs.bin"; fs::remove_all(stage, ec); return false; }
         } else if (has_upd && upd_romfs_sec >= 0 && upd_romfs_size >= 0x50 && !upd_is_bktr) {
             CachedReader& ur = use_upd_tmp ? *upd_tmp_r : upd_raw_r;
             const uint64_t u_nca = use_upd_tmp ? 0 : upd_entry.offset;
@@ -1704,29 +1764,23 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
             const bool u_enc = use_upd_tmp ? false : upd_romfs_enc;
             const uint8_t* upd_rctr = upd_hdr + 0x400 + upd_romfs_sec * 0x200 + 0x140;
             const fs::path romfs_bin = stage / "romfs.bin";
-            if (!can_create_large_file(romfs_bin, upd_romfs_size)) { error = "Update >= 4 GiB requer cartão exFAT"; fs::remove_all(stage, ec); return false; }
+            const uint64_t part_size = parted_size_for(romfs_bin, upd_romfs_size);
             info.romfs_is_dir = false;
             if (!stream_ctr_to_file(ur, u_nca, u_sec + upd_romfs_rel_off, upd_romfs_size,
                                     upd_key, upd_rctr, romfs_bin, buf, tmp, done_bytes, total_bytes, files_done, false,
-                                    last_report_bytes, progress, "Extraindo RomFS (Update)", error, u_enc)) {
+                                    last_report_bytes, progress, part_size ? "Extraindo RomFS (Update, em partes, FAT32)" : "Extraindo RomFS (Update)",
+                                    error, u_enc, part_size)) {
                 fs::remove_all(stage, ec);
                 return false;
             }
         } else if (romfs_sec >= 0 && romfs_size >= 0x50) {
             const uint8_t* romfs_ctr = prog_hdr + 0x400 + romfs_sec * 0x200 + 0x140;
             const fs::path romfs_bin = stage / "romfs.bin";
-            if (can_create_large_file(romfs_bin, romfs_size)) {
-                info.romfs_is_dir = false;
-                if (progress) progress(fmt_progress("Extraindo RomFS", done_bytes, total_bytes, 0), double(done_bytes) / double(total_bytes));
-                if (!stream_ctr_to_file(reader, prog_entry.offset, romfs_off, romfs_size, body_key, romfs_ctr,
-                                        romfs_bin, buf, tmp, done_bytes, total_bytes, files_done, false,
-                                        last_report_bytes, progress, "Extraindo RomFS", error, romfs_enc)) {
-                    fs::remove_all(stage, ec);
-                    return false;
-                }
-            } else {
-                info.romfs_is_dir = true;
-                if (progress) progress(fmt_progress("Extraindo RomFS (FAT32)", done_bytes, total_bytes, 0), double(done_bytes) / double(total_bytes));
+            const uint64_t part_size = parted_size_for(romfs_bin, romfs_size);
+            bool loose = false;
+            if (part_size) {
+                // FAT32: loose romfs/ files (any kaiHEN) when each of them fits on the card; else romfs.bin in parts
+                // (kaiHEN 20261201+), as one file of 4 GiB or more can't be stored loose either.
                 uint8_t rhead[0x50]{};
                 read_ctr_cached(reader, prog_entry.offset, romfs_off, body_key, romfs_ctr, rhead, sizeof(rhead), tmp, romfs_enc);
                 if (rd64(rhead) != 0x50) { error = "Cabeçalho RomFS inválido"; fs::remove_all(stage, ec); return false; }
@@ -1737,9 +1791,30 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
                 std::vector<uint8_t> dirs(static_cast<size_t>(d_sz)), files(static_cast<size_t>(f_sz));
                 read_ctr_cached(reader, prog_entry.offset, romfs_off + d_off, body_key, romfs_ctr, dirs.data(), dirs.size(), tmp, romfs_enc);
                 read_ctr_cached(reader, prog_entry.offset, romfs_off + f_off, body_key, romfs_ctr, files.data(), files.size(), tmp, romfs_enc);
-                if (!extract_loose_romfs_dir(reader, prog_entry.offset, romfs_off, data_off, dirs, files, 0,
-                                             stage / "romfs", body_key, romfs_ctr, buf, tmp, done_bytes, total_bytes,
-                                             files_done, last_report_bytes, progress, error, romfs_enc)) {
+                uint64_t largest = 0;
+                for (size_t at = 0; at + 0x20 <= files.size();) {  // (file entries: 0x20 bytes, then the name padded to 4)
+                    largest = std::max(largest, rd64(files.data() + at + 0x10));
+                    at += 0x20 + ((size_t(rd32(files.data() + at + 0x1C)) + 3) & ~size_t(3));
+                }
+                loose = largest < 0xFFFFF000ull;
+                if (loose) {
+                    info.romfs_is_dir = true;
+                    if (progress) progress(fmt_progress("Extraindo RomFS (FAT32)", done_bytes, total_bytes, 0), double(done_bytes) / double(total_bytes));
+                    if (!extract_loose_romfs_dir(reader, prog_entry.offset, romfs_off, data_off, dirs, files, 0,
+                                                 stage / "romfs", body_key, romfs_ctr, buf, tmp, done_bytes, total_bytes,
+                                                 files_done, last_report_bytes, progress, error, romfs_enc)) {
+                        fs::remove_all(stage, ec);
+                        return false;
+                    }
+                }
+            }
+            if (!loose) {
+                const char* label = part_size ? "Extraindo RomFS (em partes, FAT32)" : "Extraindo RomFS";
+                info.romfs_is_dir = false;
+                if (progress) progress(fmt_progress(label, done_bytes, total_bytes, 0), double(done_bytes) / double(total_bytes));
+                if (!stream_ctr_to_file(reader, prog_entry.offset, romfs_off, romfs_size, body_key, romfs_ctr,
+                                        romfs_bin, buf, tmp, done_bytes, total_bytes, files_done, false,
+                                        last_report_bytes, progress, label, error, romfs_enc, part_size)) {
                     fs::remove_all(stage, ec);
                     return false;
                 }
@@ -1747,8 +1822,8 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
         }
         base_tmp_r.reset(); base_tmp_in.reset();
         upd_tmp_r.reset(); upd_tmp_in.reset();
-        fs::remove(base_tmp_path, ec);
-        fs::remove(upd_tmp_path, ec);
+        fs::remove_all(base_tmp_path, ec);
+        fs::remove_all(upd_tmp_path, ec);
         } // end !(prog_is_ncz && !has_upd)
 
         if (!write_info_txt(stage / "info.txt", info)) {
@@ -1771,7 +1846,7 @@ struct NupAsyncWriter {
     static constexpr size_t kChunkSize = 4u << 20;
     static constexpr size_t kPoolCount = 4;
 
-    std::FILE* fp = nullptr;
+    PartedFile* out = nullptr;
     Thread thread{};
     bool started = false;
     std::mutex mtx;
@@ -1786,7 +1861,7 @@ struct NupAsyncWriter {
     size_t cur_idx = kPoolCount;
     size_t cur_pos = 0;
 
-    explicit NupAsyncWriter(std::FILE* out) : fp(out), pool(kPoolCount) {
+    explicit NupAsyncWriter(PartedFile* sink) : out(sink), pool(kPoolCount) {
         for (size_t i = 0; i < kPoolCount; ++i) {
             pool[i].resize(kChunkSize);
             free_q.push_back(i);
@@ -1811,7 +1886,7 @@ struct NupAsyncWriter {
                 ready_q.pop_front();
             }
             const bool ok = (item.second == 0) ||
-                            (std::fwrite(pool[item.first].data(), 1, item.second, fp) == item.second);
+                            out->write(pool[item.first].data(), item.second);
             {
                 std::lock_guard<std::mutex> lk(mtx);
                 if (!ok) write_failed = true;
@@ -1837,7 +1912,7 @@ struct NupAsyncWriter {
     bool flush_cur() {
         if (cur_idx >= kPoolCount || cur_pos == 0) return !write_failed;
         if (!started) {
-            const bool ok = (std::fwrite(pool[cur_idx].data(), 1, cur_pos, fp) == cur_pos);
+            const bool ok = out->write(pool[cur_idx].data(), cur_pos);
             cur_pos = 0;
             if (!ok) write_failed = true;
             return ok;
@@ -1901,17 +1976,6 @@ struct NupAsyncWriter {
         threadWaitForExit(&thread);
         threadClose(&thread);
         started = false;
-    }
-};
-
-struct NupFileGuard {
-    std::FILE* fp = nullptr;
-    ~NupFileGuard() { if (fp) std::fclose(fp); }
-    bool close() {
-        if (!fp) return true;
-        const int r = std::fclose(fp);
-        fp = nullptr;
-        return r == 0;
     }
 };
 
@@ -2081,7 +2145,7 @@ bool extract_nup_for_layered(const Input& input, const std::filesystem::path& ou
         uint64_t done_bytes = 0, last_report = 0;
 
         fs::remove_all(stage / "exefs", ec);
-        fs::remove(stage / "romfs.bin", ec);
+        fs::remove_all(stage / "romfs.bin", ec);
         fs::remove_all(stage / "romfs", ec);
         fs::remove(stage / "info.txt", ec);
         fs::create_directories(stage / "exefs", ec);
@@ -2240,14 +2304,17 @@ bool extract_nup_for_layered(const Input& input, const std::filesystem::path& ou
             // Release exefs scratch buffer before allocating async RomFS ring pool
             std::vector<uint8_t>().swap(out_buf);
 
+            // (a FAT32 card holds no file of 4 GiB or more: there, romfs.bin is a folder of parts, 00, 01, ..., which
+            // kaiHEN 20261201+ LayeredFS reads as one image)
             const fs::path rpath = stage / "romfs.bin";
-            NupFileGuard rf{std::fopen(rpath.string().c_str(), "wb")};
-            if (!rf.fp) { error = "Não foi possível criar romfs.bin"; return false; }
-            std::setvbuf(rf.fp, nullptr, _IONBF, 0);
+            const uint64_t part_size = parted_size_for(rpath, romfs_total_size);
+            const char* romfs_label = part_size ? "Extraindo RomFS (em partes, FAT32)" : "Extraindo RomFS";
+            PartedFile rf;
+            if (!rf.open(rpath, part_size, true)) { error = "Não foi possível criar romfs.bin"; return false; }
 
             bool ok = false;
             try {
-                NupAsyncWriter writer(rf.fp);
+                NupAsyncWriter writer(&rf);
                 auto stream_romfs_file = [&](const archive_detail::File& f) -> bool {
                     if (f.size == 0) return true;
                     if (f.codec == 0) {
@@ -2268,7 +2335,7 @@ bool extract_nup_for_layered(const Input& input, const std::filesystem::path& ou
                             }
                             pos += n;
                             done_bytes += n;
-                            report_progress("Extraindo RomFS");
+                            report_progress(romfs_label);
                         }
                         return true;
                     }
@@ -2303,7 +2370,7 @@ bool extract_nup_for_layered(const Input& input, const std::filesystem::path& ou
                                     }
                                     produced += zout.pos;
                                     done_bytes += zout.pos;
-                                    report_progress("Extraindo RomFS");
+                                    report_progress(romfs_label);
                                 }
                                 if (!zout.pos && before == zin.pos) { error = "Fluxo Zstd truncado no NUP"; return false; }
                             }
@@ -2353,7 +2420,7 @@ bool extract_nup_for_layered(const Input& input, const std::filesystem::path& ou
                                 }
                                 got += rlen;
                                 done_bytes += rlen;
-                                report_progress("Extraindo RomFS");
+                                report_progress(romfs_label);
                             }
                         }
                         return got == f.size;
@@ -2390,12 +2457,12 @@ bool extract_nup_for_layered(const Input& input, const std::filesystem::path& ou
                 if (ok) ok = writer.finish();
             } catch (...) {
                 rf.close();
-                fs::remove(rpath, ec);
+                fs::remove_all(rpath, ec);
                 throw;
             }
             if (!rf.close() || !ok) {
-                if (error.empty()) error = "Falha ao gravar romfs.bin (cartão FAT32 com limite de 4 GB ou sem espaço?)";
-                fs::remove(rpath, ec);
+                if (error.empty()) error = "Falha ao gravar romfs.bin (sem espaço no cartão?)";
+                fs::remove_all(rpath, ec);
                 return false;
             }
         }

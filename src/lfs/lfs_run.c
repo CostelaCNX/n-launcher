@@ -787,6 +787,12 @@ static void mods_listed(void) {
 }
 static int paths_in(const char *at, int image, int loose) {
     if (!hen_reads_nx2ini()) return 0;
+    char image_at[400];
+    snprintf(image_at, sizeof image_at, "%s/romfs.bin", G->home);
+    if (image && is_dir(image_at)) {  // (the fork's nx2.ini names one image file: one in parts goes in as kaiHEN's own folder)
+        say("nx2.ini: romfs.bin is in parts (a FAT32 card), so the game's files are moved in instead\n");
+        return 0;
+    }
     static char dirs[6][400];
     char p[400];
     int n = 0;
@@ -836,6 +842,13 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s) {
     if (!code || (!image && !loose)) {
         say("the game's code or files aren't in %s (exefs/main or exefs.nsp; romfs.bin or romfs/)\n", G->home);
         snprintf(move_why, sizeof move_why, "its code or files aren't in its folder, %s (exefs/main or exefs.nsp; romfs.bin or romfs/)", G->home);
+        return -1;
+    }
+    // (romfs.bin as a folder of parts, 00, 01, ...: what the extraction makes on a FAT32 card for an image of 4 GiB or more.
+    // kaiHEN reads it as one image from 20261201 on; an earlier one would serve the game none of its files)
+    if (image && is_dir(from) && !hen_serves_npdm()) {
+        say("romfs.bin is in parts (a FAT32 card) and the kaiHEN on the card is older than 20261201, which reads them: nothing moved\n");
+        snprintf(move_why, sizeof move_why, "its romfs.bin is in parts (a FAT32 card), which needs kaiHEN 20261201 or later");
         return -1;
     }
     if (exists("sdmc:/kaihen/layeredfs/disabled")) say("NOTE: sdmc:/kaihen/layeredfs/disabled is there: kaiHEN won't serve the game\n");

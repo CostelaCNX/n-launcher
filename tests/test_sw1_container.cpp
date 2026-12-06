@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "nx2link/sw1_container.hpp"
+#include <algorithm>
 #include <cassert>
 #include <cstring>
 #include <filesystem>
@@ -227,6 +228,35 @@ int main(int argc, char** argv) {
     assert(classify_title_id(0x0100000000010000ull) == PlatformKind::Switch1);
     assert(classify_title_id(0x040000B0196AA000ull) == PlatformKind::Switch2);
 
-    std::cout << "PASS: AES-128 NIST vector, prod.keys, single/split NSP, XCI, Control NCA NACP+icon, Switch 1/2 classification\n";
+    // 7) PartedFile: a FAT32 romfs.bin folder of parts reads back as the same stream; no empty last part; part limit
+    {
+        std::vector<uint8_t> data(2500);
+        for (size_t i = 0; i < data.size(); ++i) data[i] = uint8_t(i * 7 + 3);
+        const fs::path image = root / "parted" / "romfs.bin";
+        write_bytes(image, data.data(), 10);  // (an earlier single-file image there: replaced by the folder)
+        PartedFile parts;
+        assert(parts.open(image, 1000));
+        for (size_t at = 0; at < data.size(); at += 333) assert(parts.write(data.data() + at, std::min<size_t>(333, data.size() - at)));
+        assert(parts.close() && parts.parts() == 3);
+        assert(fs::is_directory(image) && fs::file_size(image / "00") == 1000 && fs::file_size(image / "01") == 1000 &&
+               fs::file_size(image / "02") == 500);
+        Input back(image);
+        assert(back.size() == data.size() && back.read(0, data.size()) == data);
+
+        PartedFile exact;  // (a stream that fills its last part exactly opens no further, empty, part)
+        assert(exact.open(image, 1250) && exact.write(data.data(), data.size()) && exact.close());
+        assert(exact.parts() == 2 && !fs::exists(image / "02") && Input(image).read(0, data.size()) == data);
+
+        PartedFile single;  // (part size 0: one file, replacing the folder, as on an exFAT card)
+        assert(single.open(image, 0) && single.write(data.data(), data.size()) && single.close());
+        assert(fs::is_regular_file(image) && fs::file_size(image) == data.size());
+
+        PartedFile many;  // (kaiHEN reads at most 64 parts: a 65th is refused, not written)
+        std::vector<uint8_t> ones(PartedFile::kMaxParts + 1, 1);
+        assert(many.open(root / "parted" / "many", 1) && !many.write(ones.data(), ones.size()) && !many.close());
+        assert(!fs::exists(root / "parted" / "many" / "64"));
+    }
+
+    std::cout << "PASS: AES-128 NIST vector, prod.keys, single/split NSP, XCI, Control NCA NACP+icon, Switch 1/2 classification, FAT32 romfs.bin parts\n";
     return 0;
 }
