@@ -222,6 +222,16 @@ static int module_load(unsigned k, const char *name, u64 file, const char *patch
                 nx2_log("[mods] sdmc:%s: %u files laid over the game's own, %u more that the game hasn't\\n", folder, (u64)roms[0].replaced, (u64)roms[0].added);
         }
     }''')
+    # Isolate aoc:u (add-on content) for games without DLC so host title DLCs never leak into the running game (from nx2-flow v0.7.1).
+    patch('rom.c',
+          '    if (image_count < 2 || (type != 4 && type != 6)) return 0;',
+          '    if ((!images[0].ok && image_count < 2) || (type != 4 && type != 6)) return 0;')
+    patch('rom.c',
+          '    const u32 cmd = rd32(q + 8), count = image_count - 1;',
+          '    const u32 cmd = rd32(q + 8), count = image_count > 1 ? image_count - 1 : 0;')
+    patch('rom.c',
+          '    } else if (cmd != 6 && cmd != 7 && cmd != 11 && cmd != 12 && cmd != 50) {',
+          '    } else if (cmd != 50 && (count == 0 || (cmd != 6 && cmd != 7 && cmd != 11 && cmd != 12))) {')
     # Start with 1536 MiB initial room so titles with >1 GiB static .bss work on Automatic; unused room is returned to the kernel.
     patch('main.c','            u64 room = 1024;','            u64 room = 1536;')
     # Game language override (passed as lang=<code> from N Launcher Settings, e.g. lang=es-419 or lang=pt-BR).
