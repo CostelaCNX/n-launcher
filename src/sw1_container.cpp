@@ -659,6 +659,7 @@ bool load_info_txt(const std::filesystem::path& path, Sw1ExtractInfo& info) {
         else if (k == "publisher") info.publisher = v;
         else if (k == "version") info.version = v;
     }
+    if (has_tid && (info.title_id >> 56) == 0x04 && info.kind == 1) info.kind = 2;
     return has_tid && info.title_id != 0;
 }
 
@@ -2291,7 +2292,7 @@ bool extract_nup_for_layered(const Input& input, const std::filesystem::path& ou
 
         info = Sw1ExtractInfo{};
         info.title_id = pkg.title;
-        info.kind = 1;
+        info.kind = ((pkg.title >> 56) == 0x04) ? 2 : 1;
         {
             std::ifstream nf(stage / "exefs" / "main.npdm", std::ios::binary);
             if (nf) {
@@ -2497,7 +2498,9 @@ bool read_extracted_sw1_info(const std::filesystem::path& game_dir, Sw1ExtractIn
 
 std::string format_sw1_donor_reqs(const Sw1ExtractInfo& info, bool english) {
     std::string out = english ? "Requires: " : "Requer: ";
-    if (info.kind == 4) {
+    if (info.kind == 2) {
+        out += english ? "Switch 2 (Native)" : "Switch 2 (Nativo)";
+    } else if (info.kind == 4) {
         out += english ? "32-bit SW1" : "SW1 32-bit";
     } else if (info.aspace == 1) {
         out += english ? "64-bit Old (36-bit / 2017)" : "64-bit antigo (36-bit / 2017)";
@@ -2505,7 +2508,7 @@ std::string format_sw1_donor_reqs(const Sw1ExtractInfo& info, bool english) {
         out += "64-bit";
     }
     if (info.sys_res_mb > 0) {
-        out += " · SysRes " + std::to_string(info.sys_res_mb) + " MB (SW1 2021+)";
+        out += " · SysRes " + std::to_string(info.sys_res_mb) + " MB" + (info.kind == 2 ? "" : " (SW1 2021+)");
     } else if (info.kind == 1 && info.aspace != 1) {
         out += english ? " · SysRes 0 MB" : " · SysRes 0 MB (ex: Sword)";
     }

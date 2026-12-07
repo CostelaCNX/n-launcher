@@ -387,11 +387,12 @@ int main(int argc,char** argv){
             lfs_set_allow_exploit_manual(menu.allow_exploit_manual()?1:0);
             uint64_t ids[64]{};char names[64][80]{};
             const uint64_t gtid=req.id.empty()?0:std::strtoull(req.id.c_str(),nullptr,16);
-            int dkind=1,daspace=-1;
+            const bool is_sw2_title=(gtid>>56)==0x04;
+            int dkind=is_sw2_title?2:1,daspace=-1;
             if(!req.id.empty()){
                 nx2link::Sw1ExtractInfo ex{};
                 if(nx2link::read_extracted_sw1_info(std::filesystem::u8path(Flow::OnCard(std::string(Flow::kHome)+"/"+req.id+"/game")),ex)){
-                    if(ex.kind>0)dkind=ex.kind;
+                    if(ex.kind>0)dkind=(is_sw2_title&&ex.kind==1)?2:ex.kind;
                     daspace=ex.aspace;
                 }
             }
