@@ -235,6 +235,42 @@ static int module_load(unsigned k, const char *name, u64 file, const char *patch
                 nx2_log("[mods] sdmc:%s: %u files laid over the game's own, %u more that the game hasn't\\n", folder, (u64)roms[0].replaced, (u64)roms[0].added);
         }
     }''')
+    # Support modules with >165 system calls (e.g. ELDEN RING Tarnished Edition main with 1045 Break SVCs, Issue #25)
+    # by scaling the pre-image NRO thunk shift per module (page-aligned, up to 256 KiB) instead of a fixed 4 KiB page.
+    patch('game.c',
+'''    for (u64 a = 0; a + 4 <= size[0]; a += 4) {
+        const u32 w = r32(img + a);
+        if ((w & 0xFFE0001Fu) == 0xD4000001u) svcs[2 * count] = (u32)a, svcs[2 * count + 1] = w >> 5 & 0xFFFF, count++;
+    }
+    strncpy(module_names[k], name, sizeof module_names[k] - 1);''',
+'''    for (u64 a = 0; a + 4 <= size[0]; a += 4) {
+        const u32 w = r32(img + a);
+        if ((w & 0xFFE0001Fu) == 0xD4000001u) svcs[2 * count] = (u32)a, svcs[2 * count + 1] = w >> 5 & 0xFFFF, count++;
+    }
+    const u64 thunks_end = 0x80 + (u64)count * 24ull + 8;
+    if (thunks_end > 0x1000 && thunks_end <= 0x40000) {
+        const u64 shift = (thunks_end + 0xFFFull) & ~0xFFFull;
+        u8 *nb = nx2_big_alloc(shift + ((image_size + 0xFFFull) & ~0xFFFull), 1);
+        if (nb) {
+            memcpy(nb + shift, img, image_size);
+            nx2_big_free(block);
+            block = nb, img = nb + shift;
+        }
+    }
+    strncpy(module_names[k], name, sizeof module_names[k] - 1);''')
+    patch('whole.c',
+'''    const u64 page = 0x1000, shift = page;''',
+'''    const u64 page = 0x1000;''')
+    patch('whole.c',
+'''        const u64 nro_size = shift + rw_end;
+        const u64 bss_size = (m->end > rw_end ? m->end - rw_end : 0) + page;  // (and a page of zeros: the program's arguments' place)
+        const u64 thunks_end = 0x80 + im->nsvcs * 24ull + 8;
+        if (thunks_end > shift || (im->ro_off & (page - 1)) || (m->data_off & (page - 1))) {''',
+'''        const u64 thunks_end = 0x80 + im->nsvcs * 24ull + 8;
+        const u64 shift = thunks_end > page ? ((thunks_end + page - 1) & ~(page - 1)) : page;
+        const u64 nro_size = shift + rw_end;
+        const u64 bss_size = (m->end > rw_end ? m->end - rw_end : 0) + page;  // (and a page of zeros: the program's arguments' place)
+        if (shift > 0x40000 || (im->ro_off & (page - 1)) || (m->data_off & (page - 1))) {''')
     # Isolate aoc:u (add-on content) for games without DLC so host title DLCs never leak into the running game (from nx2-flow v0.7.1).
     # Restrict interception to the root "aoc:u" session (not child sub-sessions like "aoc:u.<cmd>" IPurchaseEventManager
     # opened by nn::ec::InitializePurchasedEvent, whose cmd 2 is NOT CountAddOnContent — fixes Star Fox #22).
