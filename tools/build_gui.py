@@ -7,6 +7,7 @@ sys.path.insert(0,str(ROOT/'tools'))
 from prepare_flow import prepare
 from prepare_zbic import prepare as prepare_zbic
 from bake_ui_font import bake
+from build_standin import build as build_standin
 EXE='.exe' if os.name=='nt' else ''  # (the SDK's tools: Windows builds carry the suffix)
 
 def main():
@@ -35,8 +36,11 @@ def main():
         sdk=Path(a.sdk).as_posix();env['DEVKITPRO']=sdk
         elf=out/'n-launcher.elf';mapfile=out/'n-launcher.map'
         flags+=['-fPIE','-ffunction-sections','-fdata-sections','-mcpu=cortex-a78c+crypto','-mtp=soft','-ftls-model=local-exec','-D__SWITCH__','-D__SWITCH2__',f'-specs={sdk}/libounce/switch.specs','-isystem',f'{sdk}/libounce/include','-Ithird_party/zstd','-Ibuild/generated']
-        # The single user-facing NRO carries its own generic loader; no game-specific build.
-        blob=out/'runtime_blob.S';blob.write_text('.section .rodata.nl_runtime,"a"\n.balign 16\n.global nl_runtime_begin\n.global nl_runtime_end\nnl_runtime_begin:\n.incbin "dist/n-launcher-game.nro"\nnl_runtime_end:\n',encoding='ascii')
+        # The single user-facing NRO carries its own generic loader; no game-specific build. And the service stand-in
+        # module, built from its vendored source, which it writes to the card for the LayeredFS backend.
+        build_standin(sdk,a.support)
+        blob=out/'runtime_blob.S';blob.write_text('.section .rodata.nl_runtime,"a"\n.balign 16\n.global nl_runtime_begin\n.global nl_runtime_end\nnl_runtime_begin:\n.incbin "dist/n-launcher-game.nro"\nnl_runtime_end:\n'
+                                                  '.balign 16\n.global nl_standin_begin\n.global nl_standin_end\nnl_standin_begin:\n.incbin "build/standin/subsdk"\nnl_standin_end:\n',encoding='ascii')
         obj=out/'runtime_blob.o';cc=Path(a.compiler).with_name('aarch64-none-elf-gcc'+EXE)
         run([cc,'-c',blob,'-o',obj])
         generated=prepare_zbic();zbic_obj=out/'zbic.o'

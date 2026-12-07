@@ -545,8 +545,10 @@ static const char *standin_allowed(const char *allowed, const char *game, char *
 // too, it serves the game's own saves from there, through kaiHEN, so that the title's saves needn't be swapped with the
 // game's; a module that hasn't the place for it (an earlier one) leaves them to be swapped.
 // title: the game's own id, told to the module with the folder: a save asked by another program's id isn't served from it.
+// log: a file on the card (or NULL) the module writes the game's failed requests and its save/storage requests to (N Launcher's
+// build of the module; one without the place for it logs nothing).
 // Returns 0 when the module wasn't put in, 1 when it was, 2 when it was and it serves the saves from the card.
-static int standin_in(const char *at, const char *nso, const char *allowed, const char *saves, u64 title) {
+static int standin_in(const char *at, const char *nso, const char *allowed, const char *saves, u64 title, const char *log) {
     static u8 m[0x10000];
     FILE *f = fopen(nso, "rb");
     if (!f) {
@@ -577,6 +579,17 @@ static int standin_in(const char *at, const char *nso, const char *allowed, cons
         }
         break;
     }
+    // (the log's file, after its own mark: 0x200 bytes, the path without "sdmc:")
+    static const char log_magic[16] = "NX2STANDIN-LOG1";
+    int logs = 0;
+    for (size_t k = 0; k + 16 + 0x200 <= size; k++) {
+        if (memcmp(m + k, log_magic, 16)) continue;
+        memset(m + k + 16, 0, 0x200);
+        if (log && !strncmp(log, "sdmc:", 5)) log += 5;
+        if (log && log[0] == '/' && strlen(log) < 0x1C0) memcpy(m + k + 16, log, strlen(log)), logs = 1;
+        break;
+    }
+    if (log && !logs) say("the service stand-in on the card has no place for a log (not N Launcher's build): nothing is logged\n");
     u32 count = 0;
     memset(list + 8, 0, 192 * 8);
     for (const char *c = allowed ? allowed : ""; *c && count < 192;) {
@@ -608,6 +621,7 @@ static int standin_in(const char *at, const char *nso, const char *allowed, cons
         say("the service stand-in put in as subsdk%d, with the title's %u services: a service it doesn't allow is answered with "
             "nothing instead of closing the game\n", k, (unsigned)count);
         if (serves) say("saves: the game's own are served straight from the card (%s) by that module: the title's saves aren't touched\n", saves);
+        if (logs) say("the stand-in logs the game's failed and save/storage requests to %s\n", log);
         return serves ? 2 : 1;
     }
     remove(slot);

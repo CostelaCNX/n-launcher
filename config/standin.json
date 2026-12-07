@@ -1,0 +1,29 @@
+{
+  "repository": "https://github.com/Olmectron/kaihen",
+  "branch": "nx2-20261201",
+  "commit": "8a494bc4085c944c9e0830b0680aa241d825221a",
+  "standinCommit": "b1f31b5a5b137275051c458d2bb230d4fda53cb5",
+  "license": "GPL-2.0-only (standin/); libkaihen headers ISC-style (libkaihen/LICENSE)",
+  "kaihenHeaderMatches": "ouncebrew/kaihen 605b6ba libkaihen/include/kaihen.h (identical)",
+  "reproduced": "The pristine source built with tools/build_standin.py is byte-identical to nx2-flow v0.6.4's standin.nso (24061 bytes), the module N Launcher embedded before.",
+  "modified": {
+    "standin/source/standin.c": "N Launcher additions: request log (standinLog, NX2STANDIN-LOG1); SD card opening shared by the saves and the log (sdOpen); the temporary storage (space 3, kind 4) served from <saves' parent>/lfs-temporary, emptied at each start; cache storage (space 1/2, kind 5) served from <saves' parent>/lfs-cache/<index>, and the applet's CreateCacheStorage (27) answered done; another application's save in the user space answered not found (2002-1002) without asking fsp-srv (programs of the game's own application, ids differing in the low 12 bits, are the game's); STANDIN_HOST_TEST hook for tls() (tests/test_standin.c)"
+  },
+  "upstreamFiles": {
+    "LICENSE": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643",
+    "libkaihen/LICENSE": "dd76999221b671901d57147c9b917237f63a131af5822496845f9878a3fd6b6e",
+    "libkaihen/include/kaihen.h": "9af7de945bab32b9025c90d23948506e5208c08a844e61eb3952e86478626f93",
+    "libkaihen/include/kaihen/protocol.h": "7c2827af33e0098426a27d4330a1272dc52c8609a8b5c5576dd340e90acd8a5c",
+    "standin/Makefile": "72d43dfc66d6256f40418c8f0078c3cd0ab4d6bf044ac3319f34b7aae4f38e01",
+    "standin/README.md": "4559ed7c77ff04fffbed408103d922648e19ab05a2d62a13e51ee7aa7390fe3e",
+    "standin/SAVES.md": "8154188d959545a38ee85e1ae4fe545edb080584346e9f1b1df0b698e3557de2",
+    "standin/ADDONS.md": "49dca92ad203d788dc240322f0d4263e009e2c19c8e9644ddc75765f8511c9b4",
+    "standin/nso_plain.py": "962eb2837b89d81118cf5584b98488fd840111ff5d3c87df16653d914ee3193c",
+    "standin/standin.ld": "d483cc9403141440ce7f3541c90a6ea47f2c8b344ccca62ad49eb11ff9e6717a",
+    "standin/source/crt0.s": "68d2c3a80ec657bc6e7b2a93329817044f49554294c4584181aedfddc6a8fceb",
+    "standin/source/hooks.s": "224c7521d767612cf202e473c972d67fdeeb229bdfcf64119874ead19cd83085",
+    "standin/source/standin.c": "cf25296a97b5ecfe8a152ae65d6fb8417bd10e6b5e14cb914200de7a7063875e"
+  },
+  "updates": "Manual review only: diff upstream standin/ against standinCommit, re-apply the N Launcher additions, update this file.",
+  "hostTest": "tests/test_standin.c with tests/standin_mock (libnx hipc.h, ISC): synthetic requests in both CMIF forms, CI host job"
+}
