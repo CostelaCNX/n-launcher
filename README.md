@@ -9,7 +9,7 @@ Nintendo Switch 2 homebrew for preparing and launching **Switch 2 NUP** backups 
 
 ## Current status
 
-- **In-app updates:** automatic startup checks and in-console installation through `0.0.38` have been validated. Game data, memory profiles and saves are preserved.
+- **In-app updates:** automatic startup checks and in-console installation through `0.0.39` have been validated. Game data, memory profiles and saves are preserved.
 - **Switch 2 NUP features:** supports raw, Zstd, **LZ4B** (streaming 64 KiB block-compressed codec 2), and **ZBIC** NSOs (up to `1024 MiB` per module), multi-base NUPs, `aoc:u` DLC isolation, unified **Multi-Mod Manager** (`mods/<ModName>/romfs/` + `exefs/*.ips`/`*.ips32`), per-game memory/GPU overrides (`<folder>/told`), and automatic built-in fixes (e.g. *Kirby and the Forgotten Land SW2* and *Hyrule Warriors: Age of Imprisonment*).
 - **Experimental Switch 1 NSP/XCI/NSZ/NUP support:** Switch 1 `.nsp`, `.xci`, `.nsz` (using your `prod.keys`) and `01...` `.nup` dumps (no `prod.keys` needed) — single-file or split `00`/`01`/`02`… — can be extracted on-console and launched via **official kaiHEN `20261201.1+` LayeredFS** (with direct SD saves via embedded `standin.nso`, pre-launch `lfs-save.bak` backup, and FAT32 split `romfs.bin` support).
 - **Experimental status:** N Launcher remains experimental. Compatibility and validation results apply to the individual titles, host titles and features tested.
