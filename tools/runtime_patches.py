@@ -252,6 +252,26 @@ static int module_load(unsigned k, const char *name, u64 file, const char *patch
     patch('rom.c',
           '    if (how == 5) {  // from the host\'s session: an object it hands back (a file, a folder) gets a number of the port\'s',
           '    if (how == 5) {  // from the host\'s session: an object it hands back (a file, a folder) gets a number of the port\'s\n        if (nx2_debug && d + 28 <= m + 0x100 && rd32(d + 16) == 0x4F434653 && rd32(d + 24)) nx2_log("[save] host reply error: %x\\n", (u64)rd32(d + 24));')
+    # When a NUP has no control.nacp (nx2_game_save_data_size == 0), falling through to the host title's
+    # GetSaveDataSize returns the host's tiny journal_size (e.g. <= 1 MiB), causing games like Kirby Air Riders
+    # (0x46781b8 dirty-byte journal check) to skip flushing >1 MiB save files (savedata.bin, Reserved/buffer.bin)
+    # and corrupting the save on every boot (Issue #19 / nx2-flow #61). For SD-backed saves, guarantee >= 256 MiB.
+    patch('rom.c',
+          '    return real ? real(out_data, out_journal, uid) : 0x2EE202;',
+          '''    if (nx2_has_sd_save_fs()) {
+        s64 d = 0, j = 0;
+        const u32 rc = real ? real(&d, &j, uid) : 0;
+        const s64 floor = 256ll << 20;
+        if (rc || d < floor) d = floor;
+        if (rc || j < floor) j = floor;
+        if (out_data) *out_data = d;
+        if (out_journal) *out_journal = j;
+        static u32 logged_floor;
+        if (!__atomic_exchange_n(&logged_floor, 1, __ATOMIC_RELAXED))
+            nx2_log("[save] GetSaveDataSize (no NACP): reporting %u MB data, %u MB journal (SD-backed save)\\n", (u64)d >> 20, (u64)j >> 20);
+        return 0;
+    }
+    return real ? real(out_data, out_journal, uid) : 0x2EE202;''')
     # Auto-apply reported memory 8960 MB for Kirby and the Forgotten Land SW2 Edition (04004d300c5ae001, Issue #17 by @chinchila)
     # when no manual <folder>/told override is present.
     patch('main.c',
