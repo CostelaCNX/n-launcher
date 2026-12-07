@@ -244,7 +244,7 @@ static int module_load(unsigned k, const char *name, u64 file, const char *patch
           '    const u32 cmd = rd32(q + 8), count = image_count > 1 ? image_count - 1 : 0;')
     patch('rom.c',
           '    } else if (cmd != 6 && cmd != 7 && cmd != 11 && cmd != 12 && cmd != 50) {',
-          '    } else if (cmd != 50 && (count == 0 || (cmd != 6 && cmd != 7 && cmd != 11 && cmd != 12))) {')
+          '    } else if (count == 0 || (cmd != 6 && cmd != 7 && cmd != 11 && cmd != 12 && cmd != 50)) {')
     # When <folder>/debug is present, log all [save] commands and non-zero host fsp-srv replies (helps diagnose save issues like #19).
     patch('rom.c',
           '        if (save_logged < 24) save_logged++, nx2_log("[save] command %u, %s\\n", (u64)cmd, to);',
@@ -434,13 +434,14 @@ static u32 read_file_watched(u64 *out_read, u64 handle, s64 offset, void *buf, u
         u64 got = 0;
         const u32 rc = real_read_file(&got, handle, offset + (s64)total, (u8 *)buf + total, size - total);
         if (rc) {
-            if (out_read) *out_read = total;
+            if (total > 0) break;
+            if (out_read) *out_read = 0;
             return rc;
         }
         if (loops == 0) first_got = got;
         loops++;
         total += got;
-        if (got == 0) break;
+        if (got == 0 || (total < size && got < (256u << 10))) break;
     }
     if (loops > 1 && total > first_got) {
         static u32 short_logged;
@@ -498,6 +499,18 @@ static u32 read_file_watched(u64 *out_read, u64 handle, s64 offset, void *buf, u
             nx2_crash("the game called a function that none of its modules has (the log's last \\"[load]\\" line names it)");
             nx2_exit();
         }''')
+    # When <folder>/debug is present, dump all threads' stacks (including blocked/waiting threads) at look 120 (~20s)
+    # so black-screen deadlocks immediately reveal the exact waiting call stack.
+    patch('loader.c',
+'''            if (R_SUCCEEDED(got) && (!RUNNING_ONLY || nx2_where(t.pc.x, &in, &in_off))) {
+                u64 pcs[7] = {t.pc.x, t.lr}, count = 2;
+                const u64 *frame = (const u64 *)t.fp;
+                while (count < 7 && frame && !((u64)frame & 15) && (u64)frame >= t.sp && (u64)frame - t.sp < 0x80000) {''',
+'''            const int dump_all = (n == 120);
+            if (R_SUCCEEDED(got) && (dump_all || !RUNNING_ONLY || nx2_where(t.pc.x, &in, &in_off))) {
+                u64 pcs[12] = {t.pc.x, t.lr}, count = 2;
+                const u64 *frame = (const u64 *)t.fp;
+                while (count < 12 && frame && !((u64)frame & 15) && (u64)frame >= t.sp && (u64)frame - t.sp < 0x80000) {''')
     # PR #70 (nx2-flow 0.4.1 / loader 0.1.9): report live kernel free memory after the game's first SetHeapSize
     # so games managing their own memory during play stop over-allocating MapPhysicalMemory.
     patch('svc.c',
