@@ -245,6 +245,13 @@ static int module_load(unsigned k, const char *name, u64 file, const char *patch
     patch('rom.c',
           '    } else if (cmd != 6 && cmd != 7 && cmd != 11 && cmd != 12 && cmd != 50) {',
           '    } else if (cmd != 50 && (count == 0 || (cmd != 6 && cmd != 7 && cmd != 11 && cmd != 12))) {')
+    # When <folder>/debug is present, log all [save] commands and non-zero host fsp-srv replies (helps diagnose save issues like #19).
+    patch('rom.c',
+          '        if (save_logged < 24) save_logged++, nx2_log("[save] command %u, %s\\n", (u64)cmd, to);',
+          '        if (nx2_debug || save_logged < 24) { if (save_logged < 24) save_logged++; nx2_log("[save] command %u, %s\\n", (u64)cmd, to); }')
+    patch('rom.c',
+          '    if (how == 5) {  // from the host\'s session: an object it hands back (a file, a folder) gets a number of the port\'s',
+          '    if (how == 5) {  // from the host\'s session: an object it hands back (a file, a folder) gets a number of the port\'s\n        if (nx2_debug && d + 28 <= m + 0x100 && rd32(d + 16) == 0x4F434653 && rd32(d + 24)) nx2_log("[save] host reply error: %x\\n", (u64)rd32(d + 24));')
     # Auto-apply reported memory 8960 MB for Kirby and the Forgotten Land SW2 Edition (04004d300c5ae001, Issue #17 by @chinchila)
     # when no manual <folder>/told override is present.
     patch('main.c',
