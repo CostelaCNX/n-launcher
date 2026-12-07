@@ -236,6 +236,11 @@ static int module_load(unsigned k, const char *name, u64 file, const char *patch
         }
     }''')
     # Isolate aoc:u (add-on content) for games without DLC so host title DLCs never leak into the running game (from nx2-flow v0.7.1).
+    # Restrict interception to the root "aoc:u" session (not child sub-sessions like "aoc:u.<cmd>" IPurchaseEventManager
+    # opened by nn::ec::InitializePurchasedEvent, whose cmd 2 is NOT CountAddOnContent — fixes Star Fox #22).
+    patch('svc.c',
+          '    if (who[0] == \'a\' && who[1] == \'o\' && who[2] == \'c\' && nx2_aoc_ipc(m)) {  // its add-on content, likewise',
+          '    if (who[0] == \'a\' && who[1] == \'o\' && who[2] == \'c\' && who[3] == \':\' && who[4] == \'u\' && !who[5] && nx2_aoc_ipc(m)) {  // its add-on content, likewise')
     patch('rom.c',
           '    if (image_count < 2 || (type != 4 && type != 6)) return 0;',
           '    if ((!images[0].ok && image_count < 2) || (type != 4 && type != 6)) return 0;')
