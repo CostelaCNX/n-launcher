@@ -405,7 +405,7 @@ static Result saveMkdir(const char* path) { return saveOnPath(2, path); }
 /// lo): its place in save_users, or -1. Made on the card; a folder that can't be made isn't served (and is tried again
 /// when asked).
 static int saveUser(u8 type, u64 lo, u64 hi) {
-    if ((type == 4 && !save_temp[0]) || (type == 5 && !save_cache[0])) return -1;
+    if (type == 9 || (type == 4 && !save_temp[0]) || (type == 5 && !save_cache[0])) return -1;  // (9: answered "not there")
     saveTake();
     int at = -1;
     for (u32 k = 0; k < save_user_count; k++)
@@ -516,14 +516,17 @@ static void saveAnswerDomain(u8* m, u32 result, const u8* raw, u32 raw_size, u32
 /// program at 0 (the game itself: none, or its own id), the user at 8, the system save's id at 0x18, its kind at 0x20,
 /// its rank at 0x21 and index at 0x22. 1: a user's account save (space 1, kind 1, a user, index 0); 4: the temporary
 /// storage (space 3, kind 4, no user, index 0); 5: a cache storage (space 1 or 2, the console's memory or the card, kind 5,
-/// no user; *lo its index); 0: none of them.
+/// no user; *lo its index); 9: another program's save in the user's space (space 1), answered "not there" as when the
+/// user has none: the game's own description may let it read that program's saves (TotK reads BotW's), the title's
+/// doesn't, and fsp-srv's "permission denied" (2002-6400) ends the game where "not there" doesn't; nothing is opened;
+/// 0: none of them.
 static int saveAsked(const u8* raw, u64* lo, u64* hi) {
     const u8* attr = raw + 8;
     const u64 program = rd64(attr);
     const u32 index = (u32)attr[0x22] | (u32)attr[0x23] << 8;
     *lo = rd64(attr + 8), *hi = rd64(attr + 16);
     if (attr[0x21] || rd64(attr + 0x18)) return 0;
-    if (program && standinSaves.title && program != standinSaves.title) return 0;
+    if (program && standinSaves.title && program != standinSaves.title) return raw[0] == 1 ? 9 : 0;
     if (raw[0] == 1 && attr[0x20] == 1 && (*lo | *hi) && !index) return 1;
     if (raw[0] == 3 && attr[0x20] == 4 && !(*lo | *hi) && !index) return 4;
     if ((raw[0] == 1 || raw[0] == 2) && attr[0x20] == 5 && !(*lo | *hi)) {

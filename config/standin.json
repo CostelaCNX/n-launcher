@@ -7,7 +7,7 @@
   "kaihenHeaderMatches": "ouncebrew/kaihen 605b6ba libkaihen/include/kaihen.h (identical)",
   "reproduced": "The pristine source built with tools/build_standin.py is byte-identical to nx2-flow v0.6.4's standin.nso (24061 bytes), the module N Launcher embedded before.",
   "modified": {
-    "standin/source/standin.c": "N Launcher additions: request log (standinLog, NX2STANDIN-LOG1); SD card opening shared by the saves and the log (sdOpen); the temporary storage (space 3, kind 4) served from <saves' parent>/lfs-temporary, emptied at each start; cache storage (space 1/2, kind 5) served from <saves' parent>/lfs-cache/<index>, and the applet's CreateCacheStorage (27) answered done"
+    "standin/source/standin.c": "N Launcher additions: request log (standinLog, NX2STANDIN-LOG1); SD card opening shared by the saves and the log (sdOpen); the temporary storage (space 3, kind 4) served from <saves' parent>/lfs-temporary, emptied at each start; cache storage (space 1/2, kind 5) served from <saves' parent>/lfs-cache/<index>, and the applet's CreateCacheStorage (27) answered done; another program's save in the user space answered not found (2002-1002) without asking fsp-srv"
   },
   "upstreamFiles": {
     "LICENSE": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643",
