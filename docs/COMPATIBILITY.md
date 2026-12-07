@@ -5,7 +5,7 @@ Validation results apply to the specific titles, host/donor titles, and versions
 ## Switch 2 (NUP — Generic Loader)
 
 > [!NOTE]
-> Community-validated with **Mario Kart World** as host title: *Pokopia*, *The Legend of Zelda: Ocarina of Time*, *Donkey Kong Bananza*, *Fast Fusion*, *Super Mario Bros. Wonder*, *Kirby Air Riders*, *Star Fox*, *Mario Tennis Fever*, *Kirby and the Forgotten Land SW2*, and *Stellar Blade*.
+> Community-validated with **Mario Kart World** as host title: *Pokopia*, *The Legend of Zelda: Ocarina of Time*, *Donkey Kong Bananza*, *Fast Fusion*, *Super Mario Bros. Wonder*, *Kirby Air Riders*, *Star Fox*, *Mario Tennis Fever*, *Kirby and the Forgotten Land SW2*, *Stellar Blade*, and *Cyberpunk 2077: Ultimate Edition* (LZ4B).
 
 | Title | Format | Status | Version | Notes |
 |---|---|---|---|---|
@@ -32,7 +32,7 @@ Validation results apply to the specific titles, host/donor titles, and versions
 | **Hyrule Warriors: Age of Imprisonment** | Split NUP | Working | 0.0.38 | Validated on console into gameplay over *Split Fiction* (`04003f40232de000`, `v196608`, Automatic memory) with the built-in `-512 MiB` NVN graphics pool reduction (`4655 → 4143 MiB` / `5050 → 4538 MiB`, based on `Kupie`'s startup pool analysis in `nx2-flow #46`). |
 | **Stellar Blade** | NUP | Working | 0.0.39 | Community-reported working on console (launched over *Mario Kart World*). |
 | **Xenoblade Chronicles: Definitive Edition (Nintendo Switch 2 Edition)** | Split NUP | Not working yet | 0.0.35 | Hybrid Switch 2 Edition (`0400ff500e34a001`, v2.0.0) using Switch 1 `nvdrv` graphics, `96 MB` System Resource, and a `20.4 GB` `add-on content 1` package: `nvdrv` is refused on Switch 2 hosts, hangs after `nv::InitializeGraphics` on Switch 1 hosts in direct loader, and closes on launch via LayeredFS over standard Switch 1 donors (`16 MB` SysRes). |
-| **Cyberpunk 2077: Ultimate Edition** | Split NUP | Not working yet (host-limited) | 0.0.37 | Passes module loading, dynamic `redgalaxy` `.nro` binding, and `aoc:u` isolation (`0400ddb020648000`, `61.2 GB`), then aborts (`2168-0001`) during NVN initialization over *Split Fiction*; requires a host with at least **128 MB Remote Memory** and **64 MB System Resource** (still untested on `192 MB` hosts like *Mario Kart World* with `aoc:u` isolation). |
+| **Cyberpunk 2077: Ultimate Edition** | Split NUP (LZ4B) | Working | 0.0.39 | Community-reported working via Direct Loader over *Mario Kart World* (`0400ddb020648000`, Automatic memory) when repacked as **LZ4B** (or uncompressed `.nup`) to keep extra RAM free; standard Zstd `.nup` runs out of memory during NVN init, and requires a host with ≥128 MB Remote Memory / ≥64 MB System Resource. |
 
 ## Switch 1 (NSP / XCI / NSZ / SW1 NUP — Experimental LayeredFS)
 
