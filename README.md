@@ -16,7 +16,7 @@ Nintendo Switch 2 homebrew for preparing and launching **Switch 2 NUP** backups 
 
 ## Confirmed compatibility
 
-- **Switch 2 (NUP — Direct Loader):** **19 titles** confirmed working on console (including *Pokopia*, *Orbitals*, *The Adventures of Elliot*, *Zelda: Ocarina of Time*, *Donkey Kong Bananza*, *Fast Fusion*, *Super Mario Bros. Wonder*, *Red Dead Redemption SW2*, *Kirby Air Riders*, *Splatoon Raiders*, *Star Fox*, *Mario Tennis Fever*, *The Witcher 3 Remastered*, *Switch Sports Resort 2*, *Drag x Drive*, *PRAGMATA*, *Resident Evil 4*, *Kirby and the Forgotten Land SW2*, and *Hyrule Warriors: Age of Imprisonment*).
+- **Switch 2 (NUP — Direct Loader):** **20 titles** confirmed working on console (including *Pokopia*, *Orbitals*, *The Adventures of Elliot*, *Zelda: Ocarina of Time*, *Donkey Kong Bananza*, *Fast Fusion*, *Super Mario Bros. Wonder*, *Red Dead Redemption SW2*, *Kirby Air Riders*, *Splatoon Raiders*, *Star Fox*, *Mario Tennis Fever*, *The Witcher 3 Remastered*, *Switch Sports Resort 2*, *Drag x Drive*, *PRAGMATA*, *Resident Evil 4*, *Kirby and the Forgotten Land SW2*, *Hyrule Warriors: Age of Imprisonment*, and *Stellar Blade*).
 - **Switch 1 (NSP / XCI / NSZ / SW1 NUP — LayeredFS):** **9 titles** confirmed working on console (*The Legend of Zelda: Link's Awakening* + update, *Kynseed*, *Super Mario Party*, *Scott Pilgrim EX*, *Pokémon Scarlet*, *Pokémon Brilliant Diamond*, *The Legend of Zelda: Breath of the Wild*, *Another Eden Begins*, and *Metroid Prime 4: Beyond SW2 Edition*).
 
 See the full, detailed table of working and tested titles (including host/donor requirements) in **[docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)**.
