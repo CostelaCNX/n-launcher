@@ -472,7 +472,7 @@ Request Menu::update(Keys k){
     }
     if(screen==Screen::Options){
         if(k.b){screen=Screen::Library;return {};}
-        const int max_row=7;
+        const int max_row=games[selected].is_switch1?7:8;
         if(k.up&&cursor>0)--cursor;
         if(k.down&&cursor<max_row)++cursor;
         if(k.a){
@@ -501,6 +501,7 @@ Request Menu::update(Keys k){
                         cfg.erase("force_lfs");
                         Flow::WriteSettings(g.Folder()+"/game.cfg",cfg);
                         g.is_switch1=false;
+                        opt_debug_log=!g.id.empty()&&Flow::Exists(g.Folder()+"/debug");
                         cursor=0;
                     }
                     return {};
@@ -568,6 +569,23 @@ Request Menu::update(Keys k){
                 }
                 return {};
             }
+            if(cursor==8){
+                if(g.id.empty()){
+                    report(tr("Log detalhado (debug)","Detailed debug log"),tr("Abra ou prepare este jogo uma vez para identificar o Title ID primeiro.","Open or prepare this game once to identify its Title ID first."));
+                    return {};
+                }
+                const auto dp=std::filesystem::u8path(Flow::OnCard(g.Folder()+"/debug"));
+                std::error_code dec;
+                if(opt_debug_log){
+                    std::filesystem::remove(dp,dec);
+                    opt_debug_log=std::filesystem::exists(dp,dec);
+                }else{
+                    std::filesystem::create_directories(dp.parent_path(),dec);
+                    {std::ofstream out(dp,std::ios::binary);}
+                    opt_debug_log=std::filesystem::exists(dp,dec);
+                }
+                return {};
+            }
             screen=Screen::Library;return request(cursor==1?Action::Prepare:cursor==2?Action::Inspect:cursor==3?Action::Probe:cursor==4?Action::Logs:Action::None);
         }
         return {};
@@ -600,6 +618,7 @@ Request Menu::update(Keys k){
             const unsigned long gm=gcfg["gpu_mb"].empty()?0ul:std::strtoul(gcfg["gpu_mb"].c_str(),nullptr,10);
             opt_gpu_mb=(gm>=32&&gm<=512)?static_cast<unsigned>(gm):0u;
         }else{opt_standin=true;opt_sd_saves=true;opt_gpu_mb=0;}
+        opt_debug_log=!g.id.empty()&&Flow::Exists(g.Folder()+"/debug");
     }
     if(k.a){
         const auto& g=games[selected];
@@ -732,8 +751,8 @@ void Menu::draw(Canvas& c){
                 }
             }
             text(c,270,175,tr("Opções do jogo","Game options"),28);text(c,270,210,fit(sub,730,18),18,muted);
-            std::string row_str[8];
-            const int nrows=8;
+            std::string row_str[9];
+            const int nrows=g.is_switch1?8:9;
             int active_mods=0;
             for(const auto& m:mod_entries)if(m.enabled)++active_mods;
             const std::string mods_row=!mod_entries.empty()
@@ -774,12 +793,16 @@ void Menu::draw(Canvas& c){
                 row_str[5]=tr("Excluir arquivo (.nup)…","Delete file (.nup)…");
                 row_str[6]=mods_row;
                 row_str[7]=tr("Modo: Loader direto (trocar p/ LayeredFS)","Mode: Direct loader (switch to LayeredFS)");
+                row_str[8]=opt_debug_log
+                    ?tr("Log detalhado (debug): Ligado","Detailed debug log: On")
+                    :tr("Log detalhado (debug): Desligado","Detailed debug log: Off");
             }
-            const int rstep=39;
-            const int rh=34;
-            const int rty=23;
-            const int rtop=226;
-            for(int i=0;i<nrows;++i){int y=rtop+i*rstep;c.FillRoundRect(265,y,750,rh,9,cursor==i?MakeColor(36,72,69):bg);text(c,284,y+rty,fit(row_str[i],710,17),17,cursor==i?accent:white);}
+            const int rstep=nrows>8?35:39;
+            const int rh=nrows>8?31:34;
+            const int rty=nrows>8?21:23;
+            const int rtop=nrows>8?222:226;
+            const int rfs=nrows>8?16:17;
+            for(int i=0;i<nrows;++i){int y=rtop+i*rstep;c.FillRoundRect(265,y,750,rh,9,cursor==i?MakeColor(36,72,69):bg);text(c,284,y+rty,fit(row_str[i],710,rfs),rfs,cursor==i?accent:white);}
             text(c,272,564,tr("A  Selecionar   ·   B  Voltar","A  Select   ·   B  Back"),18,muted);
         }else if(screen==Screen::Mods){
             const auto& g=games[selected];
