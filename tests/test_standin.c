@@ -177,6 +177,7 @@ static void reset(void) {
     save_temp[0] = save_cache[0] = 0;
     memset(&log_file, 0, sizeof log_file), log_at = 0, log_lines = 0, log_on = 0, log_lock = 0;
     memset(log_names, 0, sizeof log_names), log_name_count = 0;
+    memset(log_users, 0, sizeof log_users), log_user_count = 0;
     memset(stood, 0, sizeof stood), memset(stood_of, 0, sizeof stood_of);
     stood_count = stood_objects = stood_handles = 0;
     setString(standinSaves.dir, sizeof standinSaves.dir, ""), standinSaves.title = 0;
@@ -470,6 +471,43 @@ static void testLog(void) {
     CHECK(call_count == 0 && !memcmp(tls_buf, answered, sizeof tls_buf));
 }
 
+static int loggedAnywhere(const char* text) {
+    for (int k = 0; k < call_count; k++)
+        if (strstr(calls[k].data, text)) return 1;
+    return 0;
+}
+static void testLogHidesUsers(void) {
+    // the user's id as its bytes appear in a request (USER_LO, then USER_HI, little-endian), in hex: never in the log
+    static const char user_hex[] = "44443333222211118888777766665555";
+    reset();
+    setString(standinSaves.dir, sizeof standinSaves.dir, DIR);
+    standinSaves.title = GAME;
+    setString(standinLog.path, sizeof standinLog.path, "/switch/n-launcher/0100aaaa00bb6000/standin-log.txt");
+    savesOpen();
+    CHECK(log_on && save_state == 1);
+    openSave(1, 1, 0, USER_LO, USER_HI, 0, 1, 0);  // the account save: logged, the user blanked
+    CHECK(logged("cmd=51") && logged("user=hidden") && logged("args=01"));
+    CHECK(!loggedAnywhere(user_hex) && !loggedAnywhere("4444333322221111") && !loggedAnywhere("8888777766665555"));
+    u8 raw[0x40] = {0};  // a failed request of another service carrying the same user: no bytes logged at all
+    memcpy(raw, &USER_LO, 8), memcpy(raw + 8, &USER_HI, 8);
+    answer_result = 0x7C;
+    request(tls_buf, 1, 0x50, 5, raw, 16, NULL);
+    send21(0x999);
+    CHECK(logged("cmd=5 obj=00000050 rc=0000007c") && !loggedAnywhere(user_hex));
+    memset(raw, 0, sizeof raw);  // a save request with the user elsewhere in its bytes (CreateSaveData's attribute first)
+    memcpy(raw + 8, &USER_LO, 8), memcpy(raw + 16, &USER_HI, 8), raw[0x20] = 1;
+    request(tls_buf, 1, 0x8C, 22, raw, sizeof raw, NULL);
+    send21(0x1234);
+    CHECK(logged("cmd=22") && !loggedAnywhere(user_hex));
+    memset(raw, 0x5A, 16);  // a failed request's bytes the module never saw as a user's: not logged either
+    request(tls_buf, 1, 0x50, 5, raw, 16, NULL);
+    send21(0x999);
+    CHECK(!loggedAnywhere("5a5a5a5a5a5a5a5a"));
+    const u64 lo = 0x0102030405060708ull, hi = 0x00000000000000F1ull;  // another user, whose id ends in a zero byte
+    openSave(1, 1, 0, lo, hi, 0, 1, 0);
+    CHECK(!loggedAnywhere("0807060504030201f100000000000000"));
+}
+
 static void* runAll(void* unused) {
     (void)unused;
     testSavesOff();
@@ -484,6 +522,7 @@ static void* runAll(void* unused) {
     testSaveObjectPaths();
     testStandIn();
     testLog();
+    testLogHidesUsers();
     return NULL;
 }
 

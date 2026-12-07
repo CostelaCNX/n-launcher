@@ -46,3 +46,5 @@ Com o TotK funcionando no console, dois ajustes e um teste sem console. (1) Prog
 Validação no console (build `ba9c8a7c`, Switch 2 FW 23.0.1, kaiHEN 20261201 oficial): The Legend of Zelda: Tears of the Kingdom 1.4.3 sobre Civilization VII (stand-in e saves no SD ligados) inicia e roda; Super Mario Odyssey sobre Breath of the Wild continua funcionando. Áudio, salvar e carregar no TotK não foram verificados separadamente.
 
 Também no build `ba9c8a7c`: Super Mario Odyssey sobre Civilization VII (stand-in e saves no SD ligados) passou a funcionar; antes falhava com 2168-0002. Qual das mudanças resolveu (temporário, cache ou save de outro programa) não foi medido, pois o log estava desligado nessa execução; a hipótese anterior de BCAT (5 MB no controle do Odyssey, 0 no do Civ) não era a causa ou não era a única.
+
+O log do stand-in não identifica o usuário: o id visto num pedido de save é apagado onde aparecer nos bytes registrados (`user=hidden`), e os bytes de outros pedidos com erro não são registrados. Coberto em `tests/test_standin.c`.

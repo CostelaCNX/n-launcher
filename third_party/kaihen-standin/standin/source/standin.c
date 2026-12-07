@@ -742,10 +742,12 @@ __attribute__((noinline)) static int cacheCreateTry(u8* m, u64 size, int user_bu
 // With a path written here by the tool that installs the module (standinLog.path, an SD path), the module writes one line
 // for each request the game sends that comes back with an error, and for each request to open, create or extend save
 // data, temporary or cache storage (whatever its result): which session (the service's name when SM gave it), the
-// command, the result and the request's first bytes. For telling which storage or service a game run in another
-// title's place doesn't get. The line is written before the game sees the answer (a game that ends itself on the error
-// has it on the card), on the card's file system through HEN. The thread's message buffer, which holds the game's
-// answer, is kept and given back around the write. At most LOG_MAX_LINES lines.
+// command and the result, and for the save and storage requests their first bytes. For telling which storage or service
+// a game run in another title's place doesn't get. The line is written before the game sees the answer (a game that
+// ends itself on the error has it on the card), on the card's file system through HEN. The thread's message buffer,
+// which holds the game's answer, is kept and given back around the write. At most LOG_MAX_LINES lines. No user is
+// named: a user's id seen in a save request is blanked wherever it is in the bytes logged ("user=hidden"), and the
+// bytes of other requests aren't logged at all.
 __attribute__((used, visibility("hidden"))) volatile struct {
     char magic[16];
     char path[0x200];
@@ -764,10 +766,13 @@ static struct {
     char name[10];
 } log_names[LOG_NAMES];
 static u32 log_name_count;
+#define LOG_USERS 8
+static u8 log_users[LOG_USERS][16];  // the users' ids seen in save requests, to be blanked in the log
+static u32 log_user_count;
 
 typedef struct {
     u32 type, cmd, object, args_size;
-    int sm, domain;
+    int sm, domain, hidden;
     char name[9];
     u8 args[0x48];
 } LogPre;
@@ -868,6 +873,7 @@ static void logPre(LogPre* p, const u8* m, u64 size) {
         for (u32 k = 0; k < 8; k++) p->name[k] = (char)q[16 + k];
     }
     p->name[8] = 0;
+    p->hidden = 0;
     if (q) {
         const u64 limit = size < 0x100 ? size : 0x100;
         const u64 from = (u64)(q + 16 - m);
@@ -876,6 +882,32 @@ static void logPre(LogPre* p, const u8* m, u64 size) {
         for (u64 k = 0; k < n; k++) p->args[k] = q[16 + k];
         p->args_size = (u32)n;
     }
+    // (the user's id: where a save request has it, kept to be found again; then blanked wherever a known one is)
+    const u8* user = 0;
+    if ((p->cmd == 51 || p->cmd == 52 || p->cmd == 53 || p->cmd == 28) && p->args_size >= 32) user = p->args + 16;
+    else if ((p->cmd == 22 || p->cmd == 23) && p->args_size > 0x20 && p->args[0x20] == 1) user = p->args + 8;
+    logTake();
+    int known = 1;  // (no id, or one all zero: nothing to keep)
+    for (u32 k = 0; user && k < 16; k++)
+        if (user[k]) known = 0;
+    for (u32 u = 0; !known && u < log_user_count; u++) {
+        u32 same = 1;
+        for (u32 k = 0; k < 16 && same; k++) same = log_users[u][k] == user[k];
+        known = same;
+    }
+    if (!known && log_user_count < LOG_USERS) {
+        for (u32 k = 0; k < 16; k++) log_users[log_user_count][k] = user[k];
+        log_user_count++;
+    }
+    for (u32 u = 0; u < log_user_count; u++)
+        for (u32 at = 0; at + 16 <= p->args_size; at++) {
+            u32 same = 1;
+            for (u32 k = 0; k < 16 && same; k++) same = p->args[at + k] == log_users[u][k];
+            if (!same) continue;
+            for (u32 k = 0; k < 16; k++) p->args[at + k] = 0;
+            p->hidden = 1;
+        }
+    logGive();
 }
 /// The commands logged whatever their result: fsp-srv's to create, open and extend save data (temporary and cache
 /// storage are save data too), and the applet's about saves and cache storage (25 to 29: extend, size, create, size max,
@@ -919,7 +951,8 @@ static void logPost(const LogPre* p, u32 h, u32 kernel_rc, const u8* m) {
     at = logPut(at, " rc=");
     at = logHex(at, result, 8);
     if (handed) at = logPut(at, " gave="), at = logHex(at, handed, 8);
-    u32 used = p->args_size;
+    if (p->hidden) at = logPut(at, " user=hidden");
+    u32 used = logAlways(p->cmd) ? p->args_size : 0;  // (another request's bytes may name a user: not logged)
     while (used && !p->args[used - 1]) used--;
     if (used) {
         at = logPut(at, " args=");
