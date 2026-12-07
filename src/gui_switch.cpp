@@ -15,7 +15,7 @@ extern "C" { struct CpuWindow; CpuWindow* cpuwinGet(NWindow*); Result cpuwinWait
 #include "nx2link/crypto.hpp"
 #include "nx2link/sw1_container.hpp"
 #include "lfs/lfs_run.h"
-#include "lfs/standin_nso_data.h"
+#include "lfs/standin_nso.h"
 #include <atomic>
 #include <memory>
 #include <mutex>
