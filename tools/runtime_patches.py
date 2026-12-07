@@ -403,6 +403,36 @@ static u64 get_desired_lang_watched(void) {
     }
     return real_get_desired_lang ? real_get_desired_lang() : 0;
 }
+// Horizon OS sdmc: IFile::Read can return short reads on large (>1 MiB) buffers where FsSaveData
+// returns the full request. Games like Kirby Air Riders (0x39db940 SHA-256) read 2 MiB chunks via
+// nn::fs::ReadFile without looping and reject short reads as corrupted saves (Issue #19).
+static u32 (*real_read_file)(u64 *, u64, s64, void *, u64);
+static u32 read_file_watched(u64 *out_read, u64 handle, s64 offset, void *buf, u64 size) {
+    u64 total = 0, first_got = 0;
+    unsigned loops = 0;
+    while (total < size) {
+        u64 got = 0;
+        const u32 rc = real_read_file(&got, handle, offset + (s64)total, (u8 *)buf + total, size - total);
+        if (rc) {
+            if (out_read) *out_read = total;
+            return rc;
+        }
+        if (loops == 0) first_got = got;
+        loops++;
+        total += got;
+        if (got == 0) break;
+    }
+    if (loops > 1 && total > first_got) {
+        static u32 short_logged;
+        if (short_logged < 8) {
+            short_logged++;
+            nx2_log("[save] ReadFile short-read looped (%u chunks: req=%u, first=%u, total=%u)\\n",
+                    (u64)loops, size, first_got, total);
+        }
+    }
+    if (out_read) *out_read = total;
+    return 0;
+}
 #endif''')
     patch('gl2.c',
 '''        if (!strcmp(name, "_ZN2nn2fs15GetSaveDataSizeEPlS1_RKNS_7account3UidE")) {
@@ -424,6 +454,10 @@ static u64 get_desired_lang_watched(void) {
         if (!strcmp(name, "_ZN2nn2fs12GetEntryTypeEPNS0_18DirectoryEntryTypeEPKc")) {
             real_get_entry_type = (u32 (*)(void *, const char *))nx2_symbol(name);
             if (real_get_entry_type) return get_entry_type_watched;
+        }
+        if (!strcmp(name, "_ZN2nn2fs8ReadFileEPmNS0_10FileHandleElPvm")) {
+            real_read_file = (u32 (*)(u64 *, u64, s64, void *, u64))nx2_symbol(name);
+            if (real_read_file) return read_file_watched;
         }
         if (!strcmp(name, "_ZN2nn2oe18GetDesiredLanguageEv")) {
             real_get_desired_lang = (u64 (*)(void))nx2_symbol(name);
