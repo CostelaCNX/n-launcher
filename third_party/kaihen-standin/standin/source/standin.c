@@ -335,11 +335,14 @@ static u32 sendReal(u8* m, u64 size, u32 h, int user_buffer) {
 // domain (objects are numbers in one session) or not (objects are sessions) is
 // told from each request, and both are served.
 //
-// Other save data (device, cache, BCAT, another program's) and everything
+// Other save data (device, BCAT, another program's) and everything
 // else go to fsp-srv as before. (N Launcher addition: the game's temporary
 // storage, space 3 and kind 4, is served too, from "lfs-temporary" beside the
-// saves' folder, emptied at each start as the system's is: a title whose
-// control data asks for none has none, and a game that needs it ends.)
+// saves' folder, emptied at each start as the system's is; and its cache
+// storage, kind 5, each index from "lfs-cache/<index>" there, kept; and the
+// applet's CreateCacheStorage is answered "done" (cacheCreateTry). A title
+// whose control data asks for neither has neither, and a game that needs them
+// ends; the title's own cache storage is then left alone.)
 // The tool no longer swaps the
 // saves when it sets a folder, so the module must not let the game reach the
 // title's own: when a folder is set and the SDK's calls couldn't be patched,
@@ -354,7 +357,7 @@ __attribute__((used, visibility("hidden"))) volatile struct {
 #define SAVE_HANDLE(h) (((u32)(h) & 0xF0000000u) == 0x50000000u)
 #define SAVE_OBJECT(id) (((u32)(id) & 0xFFFF0000u) == 0x4E580000u)
 #define SAVE_SLOTS 192
-#define SAVE_USERS 8
+#define SAVE_USERS 32
 #define SAVE_NONE 0x7D402u  // 2002-1002, the file system's "not there"
 #define SFCI 0x49434653u
 #define SFCO 0x4F434653u
@@ -366,15 +369,16 @@ static struct {
 } save_slots[SAVE_SLOTS];
 static struct {
     u64 lo, hi;
-    u8 type;             // the save's kind: 1 a user's account save, 4 the temporary storage
+    u8 type;             // the save's kind: 1 a user's account save, 4 the temporary storage, 5 a cache storage (lo: its index)
     u8 ready;            // its folder is on the card
-    char prefix[0x230];  // "<dir>/<user id>", or the temporary storage's folder
+    char prefix[0x230];  // "<dir>/<user id>", the temporary storage's folder or "<save_cache>/<index>"
 } save_users[SAVE_USERS];
 static u32 save_user_count;
 static Handle save_sd;  // the SD card's file system
 static int save_state;  // 0: no folder set; 1: served; 2: a folder set, and the card not reached
 static u8 save_lock;
-static char save_temp[0x230];  // the temporary storage's folder: "<the saves' folder's parent>/lfs-temporary" ("": not served)
+static char save_temp[0x230];   // the temporary storage's folder: "<the saves' folder's parent>/lfs-temporary" ("": not served)
+static char save_cache[0x230];  // the cache storage's folder: "<the saves' folder's parent>/lfs-cache" ("": not served)
 
 static void saveTake(void) {
     // (a moment's sleep after a few tries: a yield alone never lets a thread of lower priority on the same core go on)
@@ -397,10 +401,11 @@ __attribute__((noinline)) static Result saveOnPath(u32 cmd, const char* path) {
 }
 static Result saveMkdir(const char* path) { return saveOnPath(2, path); }
 
-/// The folder of a save (type 1: the user lo/hi's account save; 4: the temporary storage): its place in save_users, or
-/// -1. Made on the card; a folder that can't be made isn't served (and is tried again when asked).
+/// The folder of a save (type 1: the user lo/hi's account save; 4: the temporary storage; 5: the cache storage of index
+/// lo): its place in save_users, or -1. Made on the card; a folder that can't be made isn't served (and is tried again
+/// when asked).
 static int saveUser(u8 type, u64 lo, u64 hi) {
-    if (type == 4 && !save_temp[0]) return -1;
+    if ((type == 4 && !save_temp[0]) || (type == 5 && !save_cache[0])) return -1;
     saveTake();
     int at = -1;
     for (u32 k = 0; k < save_user_count; k++)
@@ -411,6 +416,10 @@ static int saveUser(u8 type, u64 lo, u64 hi) {
         u32 n = 0;
         if (type == 4) {
             for (; save_temp[n] && n < sizeof save_temp - 1; n++) p[n] = save_temp[n];
+        } else if (type == 5) {
+            for (; save_cache[n] && n < sizeof save_cache - 1; n++) p[n] = save_cache[n];
+            p[n++] = '/';
+            for (int shift = 12; shift >= 0; shift -= 4) p[n++] = "0123456789abcdef"[(lo >> shift) & 15];
         } else {
             for (; standinSaves.dir[n] && n < sizeof standinSaves.dir - 1; n++) p[n] = standinSaves.dir[n];
             p[n++] = '/';
@@ -424,6 +433,7 @@ static int saveUser(u8 type, u64 lo, u64 hi) {
     saveGive();
     if (at < 0) return -1;
     if (!ready) {
+        if (type == 5) saveMkdir(save_cache);  // (its parent first: there already, 2002-0002, is fine)
         const Result rc = saveMkdir(save_users[at].prefix);
         if (R_FAILED(rc) && rc != 0x402) return -1;
         save_users[at].ready = 1;
@@ -482,6 +492,14 @@ static void saveAnswerPlain(u8* m, u32 result, u32 session) {
     }
     put32(m + 16, SFCO), put32(m + 24, result);
 }
+/// An answer with no domain and no session: a result and what it carries.
+static void saveAnswerPlainData(u8* m, u32 result, const u8* raw, u32 raw_size) {
+    zero(m, 0x100);
+    if (raw_size > 0xD0) raw_size = 0xD0;
+    put32(m + 4, (8 + 16 + raw_size + 3) / 4);
+    put32(m + 16, SFCO), put32(m + 24, result);
+    for (u32 k = 0; k < raw_size; k++) m[32 + k] = raw[k];
+}
 /// An answer in a domain: a result, what it carries, and an object's number
 /// when there is one (right after the answer's header).
 static void saveAnswerDomain(u8* m, u32 result, const u8* raw, u32 raw_size, u32 object) {
@@ -496,16 +514,22 @@ static void saveAnswerDomain(u8* m, u32 result, const u8* raw, u32 raw_size, u32
 
 /// Whether what follows a request's header opens a save the module serves: the space, then the save's attribute: the
 /// program at 0 (the game itself: none, or its own id), the user at 8, the system save's id at 0x18, its kind at 0x20,
-/// its rank at 0x21 and index at 0x22 (none). 1: a user's account save (space 1, kind 1, a user); 4: the temporary
-/// storage (space 3, kind 4, no user); 0: neither.
+/// its rank at 0x21 and index at 0x22. 1: a user's account save (space 1, kind 1, a user, index 0); 4: the temporary
+/// storage (space 3, kind 4, no user, index 0); 5: a cache storage (space 1 or 2, the console's memory or the card, kind 5,
+/// no user; *lo its index); 0: none of them.
 static int saveAsked(const u8* raw, u64* lo, u64* hi) {
     const u8* attr = raw + 8;
     const u64 program = rd64(attr);
+    const u32 index = (u32)attr[0x22] | (u32)attr[0x23] << 8;
     *lo = rd64(attr + 8), *hi = rd64(attr + 16);
-    if (attr[0x21] || attr[0x22] || attr[0x23] || rd64(attr + 0x18)) return 0;
+    if (attr[0x21] || rd64(attr + 0x18)) return 0;
     if (program && standinSaves.title && program != standinSaves.title) return 0;
-    if (raw[0] == 1 && attr[0x20] == 1 && (*lo | *hi)) return 1;
-    if (raw[0] == 3 && attr[0x20] == 4 && !(*lo | *hi)) return 4;
+    if (raw[0] == 1 && attr[0x20] == 1 && (*lo | *hi) && !index) return 1;
+    if (raw[0] == 3 && attr[0x20] == 4 && !(*lo | *hi) && !index) return 4;
+    if ((raw[0] == 1 || raw[0] == 2) && attr[0x20] == 5 && !(*lo | *hi)) {
+        *lo = index, *hi = 0;
+        return 5;
+    }
     return 0;
 }
 
@@ -667,6 +691,43 @@ __attribute__((noinline)) static int savesTry(u8* m, u64 size, u32 h, int user_b
     return 1;
 }
 
+/// (N Launcher addition) Whether the 0x18 bytes of a request are a CreateCacheStorage's: a u16 index (below 256), six
+/// bytes of padding (zero), then the size and the journal's size, s64 each, in whole 16 KiB blocks as fs requires.
+static int cacheCreateAsked(const u8* raw) {
+    const u64 size = rd64(raw + 8), journal = rd64(raw + 16);
+    for (u32 k = 1; k < 8; k++)
+        if (raw[k]) return 0;
+    return size && !(size & 0x3FFF) && !(journal & 0x3FFF) && size < (1ull << 40) && journal < (1ull << 40);
+}
+/// (N Launcher addition) The applet's CreateCacheStorage (IApplicationFunctions 27), answered here when the module serves
+/// the cache storage from the card: done, on the console's memory (target 1), nothing more needed. The applet refuses it
+/// for a title whose control data has no cache storage (0x2F6A02), and the game ends. The applet's session isn't known by
+/// name (the SDK opens it before this module starts), so the request is told from other services' 27 by its form: no
+/// buffer, handle or process id, exactly those 0x18 bytes (cacheCreateAsked), and not on a session of the module's.
+/// 1: answered (*out is what the system call returns); 0: not the module's.
+__attribute__((noinline)) static int cacheCreateTry(u8* m, u64 size, int user_buffer, u32* out) {
+    if (save_state != 1 || !save_cache[0]) return 0;
+    const u32 type = rd32(m) & 0xFFFF;
+    if ((type != 4 && type != 6) || (rd32(m) >> 16) || (rd32(m + 4) >> 31)) return 0;
+    HipcParsedRequest req = hipcParseRequest(m);
+    u8* d = saveData(m, &req);
+    const u8* end = (const u8*)req.data.data_words + 4 * req.meta.num_data_words;
+    if (end > m + (user_buffer ? size : 0x100) || d + 16 > end) return 0;
+    static const u8 done[16] = {1};  // the target (1: the console's memory), padding, the size still needed (none)
+    if (rd32(d) == SFCI) {  // no domain
+        if (rd32(d + 8) != 27 || d + 16 + 0x18 > end || d + 16 + 0x18 + 16 < end || !cacheCreateAsked(d + 16)) return 0;
+        saveAnswerPlainData(m, 0, done, sizeof done);
+        *out = 0;
+        return 1;
+    }
+    if (d[0] != 1 || d[1] || (d[2] | d[3] << 8) != 0x10 + 0x18 || SAVE_OBJECT(rd32(d + 4)) || d + 32 + 0x18 > end ||
+        rd32(d + 16) != SFCI || rd32(d + 24) != 27 || !cacheCreateAsked(d + 32))
+        return 0;
+    saveAnswerDomain(m, 0, done, sizeof done, 0);
+    *out = 0;
+    return 1;
+}
+
 // ---- a log of the game's requests (N Launcher addition) --------------------
 // With a path written here by the tool that installs the module (standinLog.path, an SD path), the module writes one line
 // for each request the game sends that comes back with an error, and for each request to open, create or extend save
@@ -806,11 +867,11 @@ static void logPre(LogPre* p, const u8* m, u64 size) {
     }
 }
 /// The commands logged whatever their result: fsp-srv's to create, open and extend save data (temporary and cache
-/// storage are save data too), and the applet's to make cache storage.
+/// storage are save data too), and the applet's about saves and cache storage (25 to 29: extend, size, create, size max,
+/// cache storage max).
 static int logAlways(u32 cmd) {
-    return cmd == 22 || cmd == 23 || cmd == 24 || cmd == 25 || cmd == 26 || cmd == 51 || cmd == 52 || cmd == 53 ||
-           cmd == 60 || cmd == 61 || cmd == 62 || cmd == 66 || cmd == 67 || cmd == 68 || cmd == 130 || cmd == 131 ||
-           cmd == 132 || cmd == 133;
+    return cmd == 22 || cmd == 23 || cmd == 24 || cmd == 25 || cmd == 26 || cmd == 27 || cmd == 28 || cmd == 29 ||
+           cmd == 51 || cmd == 52 || cmd == 53 || cmd == 60 || cmd == 61 || cmd == 62 || cmd == 66 || cmd == 67 || cmd == 68;
 }
 /// After the request: its line, when its result is an error or its command is one of logAlways's; the handle SM gave
 /// named after its service, and a session handed back by a named one after it.
@@ -916,6 +977,7 @@ __attribute__((visibility("hidden"))) void standinSvc(u64* r, u32 n) {
         if (logging) logPre(&pre, tls(), 0x100);
         if (STOOD_HANDLE(h)) r[0] = standinAnswer(tls(), h);
         else if (savesTry(tls(), 0x100, h, 0, &saved)) r[0] = saved;
+        else if (cacheCreateTry(tls(), 0x100, 0, &saved)) r[0] = saved;
         else r[0] = sendReal(tls(), 0x100, h, 0);
         if (logging) logPost(&pre, h, (u32)r[0], tls());
         return;
@@ -929,6 +991,7 @@ __attribute__((visibility("hidden"))) void standinSvc(u64* r, u32 n) {
         if (logging) logPre(&pre, m, r[1]);
         if (STOOD_HANDLE(h)) r[0] = standinAnswer(m, h);
         else if (r[1] >= 0x100 && savesTry(m, r[1], h, 1, &saved)) r[0] = saved;
+        else if (r[1] >= 0x100 && cacheCreateTry(m, r[1], 1, &saved)) r[0] = saved;
         else r[0] = sendReal(m, r[1], h, 1);
         if (logging) logPost(&pre, h, (u32)r[0], m);
         return;
@@ -1142,14 +1205,16 @@ static void savesOpen(void) {
     dir[sizeof dir - 1] = 0;
     saveMkdir(dir);
     // (the temporary storage: "lfs-temporary" in the saves' folder's parent, emptied now, before the game's main, as the
-    // system empties a game's own at its start. Not served when the folder has no parent below the card's root)
+    // system empties a game's own at its start; the cache storage: "lfs-cache" there, kept. Neither is served when the
+    // folder has no parent below the card's root)
     u32 end = 0, slash = 0;
     for (; dir[end]; end++)
         if (dir[end] == '/') slash = end;
-    static const char temp[] = "/lfs-temporary";
+    static const char temp[] = "/lfs-temporary", cache[] = "/lfs-cache";
     if (slash > 0 && slash + sizeof temp < sizeof save_temp) {
-        for (u32 k = 0; k < slash; k++) save_temp[k] = dir[k];
+        for (u32 k = 0; k < slash; k++) save_temp[k] = save_cache[k] = dir[k];
         for (u32 k = 0; k < sizeof temp; k++) save_temp[slash + k] = temp[k];
+        for (u32 k = 0; k < sizeof cache; k++) save_cache[slash + k] = cache[k];
         saveOnPath(4, save_temp);  // DeleteDirectoryRecursively (not there: nothing to empty)
     }
 }
@@ -1408,6 +1473,7 @@ __attribute__((visibility("hidden"))) void standinInit(void) {
                         : "standin log (N Launcher): the SDK's calls could NOT be patched: nothing more is logged");
         logLine(save_state == 1 ? "saves: served from the card" : save_state == 2 ? "saves: the card wasn't reached" : "saves: not served by the module");
         logLine(save_temp[0] ? "temporary storage: served from the card (lfs-temporary, emptied at this start)" : "temporary storage: not served");
+        logLine(save_cache[0] ? "cache storage: served from the card (lfs-cache/<index>); CreateCacheStorage answered here" : "cache storage: not served");
     }
 #ifdef STANDIN_SDPROBE
     sdProbe();
