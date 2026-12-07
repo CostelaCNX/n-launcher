@@ -16,7 +16,7 @@ Preparar e iniciar NUPs diretamente no Switch 2, incluindo pastas `.nup/00,01,�
 - `src/native_input.cpp`: setup com Input; leituras no contexto do jogo usam somente estruturas POD, locks atômicos e FS nativo. Não usar STL, alocação ou C stdio no caminho das threads do jogo.
 - `third_party/nx2-flow`: cópia original fixada; `config/flow.json`: commit, versões, licenças e hashes.
 - `tools/prepare_flow.py` e `runtime_patches.py`: verificam snapshot e geram adaptações em `build/flow/`. Não editar os arquivos gerados como fonte da solução.
-- `third_party/kaihen-standin`: fonte do stand-in de serviços (GPL-2.0-only) com o log de requisições do N Launcher; `config/standin.json` fixa commit e hashes; `tools/build_standin.py` compila e `build_gui.py` incorpora.
+- `third_party/kaihen-standin`: fonte do stand-in de serviços (GPL-2.0-only) com o log de requisições do N Launcher; `config/standin.json` fixa commit e hashes; `tools/build_standin.py` compila e `build_gui.py` incorpora; `tests/test_standin.c` (com `tests/standin_mock`) testa o tratamento de pedidos no PC.
 - `third_party/nx2-relink/runtime`: referência original 0.1.12 com correção de áudio; não é o runtime linkado. `audio2.c` corresponde ao do loader fixado do nx2-flow.
 
 ## Caminho de execução

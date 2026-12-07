@@ -112,11 +112,17 @@ static void stoodSet(u32 h, char kind, u32 index) {
     stood_of[h & 1023].index = (u8)index;
 }
 
+#ifdef STANDIN_HOST_TEST
+// (N Launcher's host test, tests/test_standin.c: the thread's message buffer is the test's)
+u8* standinHostTls(void);
+static u8* tls(void) { return standinHostTls(); }
+#else
 static u8* tls(void) {
     u8* p;
     __asm__("mrs %0, tpidrro_el0" : "=r"(p));
     return p;
 }
+#endif
 
 /// The data of a message: after "SFCI" (a request) or "SFCO" (an answer).
 static const u8* payload(const u8* m, const char* magic) {
@@ -519,14 +525,15 @@ static void saveAnswerDomain(u8* m, u32 result, const u8* raw, u32 raw_size, u32
 /// no user; *lo its index); 9: another program's save in the user's space (space 1), answered "not there" as when the
 /// user has none: the game's own description may let it read that program's saves (TotK reads BotW's), the title's
 /// doesn't, and fsp-srv's "permission denied" (2002-6400) ends the game where "not there" doesn't; nothing is opened;
-/// 0: none of them.
+/// 0: none of them. A program of the game's own application (an id that differs from the game's in its low 12 bits
+/// only, as a multi-program title's programs do) is the game itself.
 static int saveAsked(const u8* raw, u64* lo, u64* hi) {
     const u8* attr = raw + 8;
     const u64 program = rd64(attr);
     const u32 index = (u32)attr[0x22] | (u32)attr[0x23] << 8;
     *lo = rd64(attr + 8), *hi = rd64(attr + 16);
     if (attr[0x21] || rd64(attr + 0x18)) return 0;
-    if (program && standinSaves.title && program != standinSaves.title) return raw[0] == 1 ? 9 : 0;
+    if (program && standinSaves.title && ((program ^ standinSaves.title) & ~0xFFFull)) return raw[0] == 1 ? 9 : 0;
     if (raw[0] == 1 && attr[0x20] == 1 && (*lo | *hi) && !index) return 1;
     if (raw[0] == 3 && attr[0x20] == 4 && !(*lo | *hi) && !index) return 4;
     if ((raw[0] == 1 || raw[0] == 2) && attr[0x20] == 5 && !(*lo | *hi)) {
@@ -855,7 +862,8 @@ static void logPre(LogPre* p, const u8* m, u64 size) {
     if (!q && p->type == 17) {
         p->sm = 1;
         for (u32 k = 0; k < 8; k++) p->name[k] = (char)m[8 + k];
-    } else if (q && (p->type == 4 || p->type == 6) && p->cmd == 1 && q + 24 <= m + 0x100) {
+    } else if (q && (p->type == 4 || p->type == 6) && p->cmd == 1 && q + 24 <= m + 0x100 && q[16] > 0x20 && q[16] < 0x7F) {
+        // (a CMIF GetServiceHandle names its service; another service's command 1 isn't one)
         p->sm = 1;
         for (u32 k = 0; k < 8; k++) p->name[k] = (char)q[16 + k];
     }

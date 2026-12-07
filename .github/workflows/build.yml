@@ -21,7 +21,7 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: '3.13.9'
-      - name: Test synthetic readers, cache, profiles, updater and migration
+      - name: Test synthetic readers, cache, profiles, updater, migration and the service stand-in
         run: |
           mkdir -p build
           gcc -O2 -DZSTD_DISABLE_ASM -c third_party/zstd/zstddeclib.c -o build/zstd.o
@@ -49,6 +49,8 @@ jobs:
           build/tls-socket-test
           g++ -std=c++17 -O2 -Wall -Wextra -Werror -Iinclude src/input.cpp src/sw1_container.cpp tests/test_sw1_container.cpp -o build/sw1-container-test
           build/sw1-container-test "$(mktemp -d)"
+          gcc -std=gnu11 -O2 -Wall -Wextra -Werror -no-pie -pthread -Itests/standin_mock tests/test_standin.c -o build/standin-test
+          build/standin-test
           python3 -m pip install -r requirements-build.txt
           python3 tools/build_gui.py --preview --compiler g++
   switch2:

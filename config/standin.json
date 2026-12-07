@@ -7,7 +7,7 @@
   "kaihenHeaderMatches": "ouncebrew/kaihen 605b6ba libkaihen/include/kaihen.h (identical)",
   "reproduced": "The pristine source built with tools/build_standin.py is byte-identical to nx2-flow v0.6.4's standin.nso (24061 bytes), the module N Launcher embedded before.",
   "modified": {
-    "standin/source/standin.c": "N Launcher additions: request log (standinLog, NX2STANDIN-LOG1); SD card opening shared by the saves and the log (sdOpen); the temporary storage (space 3, kind 4) served from <saves' parent>/lfs-temporary, emptied at each start; cache storage (space 1/2, kind 5) served from <saves' parent>/lfs-cache/<index>, and the applet's CreateCacheStorage (27) answered done; another program's save in the user space answered not found (2002-1002) without asking fsp-srv"
+    "standin/source/standin.c": "N Launcher additions: request log (standinLog, NX2STANDIN-LOG1); SD card opening shared by the saves and the log (sdOpen); the temporary storage (space 3, kind 4) served from <saves' parent>/lfs-temporary, emptied at each start; cache storage (space 1/2, kind 5) served from <saves' parent>/lfs-cache/<index>, and the applet's CreateCacheStorage (27) answered done; another application's save in the user space answered not found (2002-1002) without asking fsp-srv (programs of the game's own application, ids differing in the low 12 bits, are the game's); STANDIN_HOST_TEST hook for tls() (tests/test_standin.c)"
   },
   "upstreamFiles": {
     "LICENSE": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643",
@@ -24,5 +24,6 @@
     "standin/source/hooks.s": "224c7521d767612cf202e473c972d67fdeeb229bdfcf64119874ead19cd83085",
     "standin/source/standin.c": "cf25296a97b5ecfe8a152ae65d6fb8417bd10e6b5e14cb914200de7a7063875e"
   },
-  "updates": "Manual review only: diff upstream standin/ against standinCommit, re-apply the N Launcher additions, update this file."
+  "updates": "Manual review only: diff upstream standin/ against standinCommit, re-apply the N Launcher additions, update this file.",
+  "hostTest": "tests/test_standin.c with tests/standin_mock (libnx hipc.h, ISC): synthetic requests in both CMIF forms, CI host job"
 }
