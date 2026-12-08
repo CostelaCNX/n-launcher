@@ -6,6 +6,8 @@ import hashlib, json, shutil
 ROOT=Path(__file__).resolve().parents[1]
 
 def prepare():
+    from prepare_usb import prepare as prepare_usb
+    prepare_usb()
     pin=json.loads((ROOT/'config/flow.json').read_text(encoding='utf-8'))
     source=ROOT/'third_party/nx2-flow'
     out=ROOT/'build/flow'
@@ -37,7 +39,7 @@ def prepare():
     s=s.replace('    return true;\n}\n\n} // namespace Nup','    return true;\n    } catch (const std::exception& e) { error=e.what(); return false; }\n}\n\n} // namespace Nup')
     (out/n).write_text(s,encoding='utf-8',newline='\n')
     n='menu/source/library.h'
-    for before,after in [('"nx2-flow"','"N Launcher"'),('"/nx2-flow"','"/switch/n-launcher"'),('"/nx2-flow/games"','"/switch/n-launcher/input"'),('"/nx2-flow/covers"','"/switch/n-launcher/covers"'),('"/nx2-flow/cache"','"/switch/n-launcher/cache"'),('"/nx2-flow/menu.cfg"','"/switch/n-launcher/menu.cfg"'),('"/switch/nx2-flow/nx2-flow.nro"','"/switch/n-launcher/n-launcher.nro"'),('"/switch/nx2-flow/nx2-game.nro"','"/switch/n-launcher/.runtime/n-launcher-game.nro"'),('std::uint64_t size{};','std::uint64_t size{};\n    std::size_t parts{};\n    std::string format{"nup"};\n    bool is_switch1{};\n    std::string update_path;\n    std::string update_version;')]: patch(n,before,after)
+    for before,after in [('"nx2-flow"','"N Launcher"'),('"/nx2-flow"','"/switch/n-launcher"'),('"/nx2-flow/games"','"/switch/n-launcher/input"'),('"/nx2-flow/covers"','"/switch/n-launcher/covers"'),('"/nx2-flow/cache"','"/switch/n-launcher/cache"'),('"/nx2-flow/menu.cfg"','"/switch/n-launcher/menu.cfg"'),('"/switch/nx2-flow/nx2-flow.nro"','"/switch/n-launcher/n-launcher.nro"'),('"/switch/nx2-flow/nx2-game.nro"','"/switch/n-launcher/.runtime/n-launcher-game.nro"'),('std::uint64_t size{};','std::uint64_t size{};\n    std::size_t parts{};\n    std::string format{"nup"};\n    bool is_switch1{};\n    std::string update_path;\n    std::string update_version;\n    std::string usb_path;')]: patch(n,before,after)
     n='menu/source/library.cpp'
     patch(n,'#include "nup.h"','#include "nup.h"\n#include "nx2link/input.hpp"\n#include "nx2link/sw1_container.hpp"')
     patch(n,'"/library.txt"','"/library_v2.txt"')

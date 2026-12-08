@@ -1,0 +1,20 @@
+{
+  "repository": "https://github.com/Olmectron/nx2-flow",
+  "commit": "182d33f15909b0aa979150207580927b0859b70a",
+  "release": "v0.7.3",
+  "source": "menu/source",
+  "files": {
+    "usb/ffconf.h": "aee10adcff41e04b7e13d487832290a5041e76dbdcad05e5857a51e122336035",
+    "usb/README.md": "59c009c27c73f1caa91639983eccd6976855dc91f3e140961955729f946d2bff",
+    "usb/usbms.c": "d532a5dcaa1187d4e743bca8fadede3323536fa2df4e2e04753987afcecd72cc",
+    "usb/usbms.h": "67f22a62e6f127ee368b4de18d5a0bd27f3c4db52c2b46132139fee10ae06c29",
+    "usb/usbms_hs.c": "78765f3921c029c800ca4445052c88684e3fa963a940a0373a8a9d9d080b6545",
+    "usb/usbms_hs.h": "72d14de5e36b830e9879dea400dc5e669ad1109cf27b3d4021e9c9a3ce6ff346",
+    "usb/fatfs/diskio.h": "2279ac777bc7a8a317b1b44519df8604e4cdd0cd3b1608861eed3c78045d89c6",
+    "usb/fatfs/ff.c": "2f0a08c89e124ae49084ba19cae0e1723d06963943b32f5bf0e3895d532c41fa",
+    "usb/fatfs/ff.h": "86099100a6ef3c3623dfbeaacb3a2613ff266df76aad1386513042b831c5b733",
+    "usb/fatfs/ffunicode.c": "da70ce1e33a902d7c26294d48ce2b81951779fc4c7a5a569c7700f34a61789ac",
+    "usb/fatfs/LICENSE.txt": "b896e32fb2cdb3fc8b3b6fd854706fca4ac55619fbb6d5eb2429cb05ee338966"
+  },
+  "lineEndings": "LF, matching repository checkout policy; upstream text content verified"
+}

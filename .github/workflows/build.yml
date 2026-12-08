@@ -51,6 +51,10 @@ jobs:
           build/sw1-container-test "$(mktemp -d)"
           gcc -std=gnu11 -O2 -Wall -Wextra -Werror -no-pie -pthread -Itests/standin_mock tests/test_standin.c -o build/standin-test
           build/standin-test
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -Iinclude src/input.cpp src/sw1_container.cpp src/usb_library.cpp tests/test_usb_library.cpp -o build/usb-test
+          build/usb-test "$(mktemp -d)"
+          gcc -std=gnu11 -O2 -Wall -Wextra -Wno-misleading-indentation -DUSB_TEST_MKFS -Itests/usb_mock -Ibuild/usb/usb -Isrc/usb tests/test_usb_write.c build/usb/usb/fatfs/ff.c build/usb/usb/fatfs/ffunicode.c -o build/usb-write-test
+          build/usb-write-test
           python3 -m pip install -r requirements-build.txt
           python3 tools/build_gui.py --preview --compiler g++
   switch2:

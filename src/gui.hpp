@@ -7,13 +7,16 @@
 
 namespace nlauncher {
 struct Keys {bool a{},b{},x{},y{},plus{},minus{},l{},r{},zr{},up{},down{},left{},right{};};
-enum class Action {None, Launch, LaunchSw1, ListDonors, Inspect, Prepare, Probe, Logs, CheckUpdate, InstallUpdate, Restart, Exit};
+enum class Action {None, ScanUsb, ExtractUsb, Launch, LaunchSw1, ListDonors, Inspect, Prepare, Probe, Logs, CheckUpdate, InstallUpdate, Restart, Exit};
 struct DonorEntry {std::uint64_t id{};std::string name;};
 struct ModEntry {std::string name;bool enabled{};};
-struct Request {Action action{};std::string path;std::string id;std::string title;nx2link::MemoryProfile memory{};std::string update_path{};};
+struct Request {Action action{};std::string path;std::string id;std::string title;nx2link::MemoryProfile memory{};std::string update_path{};std::string usb_path{};};
 class Menu {
 public:
     void start();
+    void set_usb_games(std::vector<Flow::Game> list);
+    bool usb_selected()const{return source_usb;}
+    bool begin_usb_scan();
     Request update(Keys keys);
     void draw(SwitchFrontend::Ui::Canvas& canvas);
     void report(std::string title,std::string detail,bool busy=false,float fraction=-1);
@@ -44,12 +47,14 @@ private:
     void text(SwitchFrontend::Ui::Canvas&,int,int,std::string_view,int=20,SwitchFrontend::Ui::u32=0);
     std::string fit(std::string,int,int);
     std::vector<std::string> message_lines();
-    std::vector<Flow::Game> games;
+    std::vector<Flow::Game> games,usb_games;
+    bool source_usb{},usb_scan_pending{};
     std::map<std::string,SwitchFrontend::Ui::Image> icons;
     SwitchFrontend::Ui::Font font;
     std::string folder{Flow::kDefaultGames},picker{ "/" },title,detail;
     std::vector<std::string> dirs;
-    enum class Screen {Library,Picker,Options,Message,Memory,Donor,Mods,DeleteConfirm,UpdatePicker,Update,Restart,Settings} screen{Screen::Library};
+    enum class Screen {Library,Picker,Options,Message,Memory,Donor,Mods,DeleteConfirm,ExtractDestination,ConfirmUsb,UpdatePicker,Update,Restart,Settings} screen{Screen::Library};
+    int extraction_cursor{};
     int selected{},cursor{},folder_cursor{},memory_cursor{},settings_cursor{},donor_cursor{},mods_cursor{},upd_cursor{},delete_cursor{},library_filter{},game_lang{};
     std::string upd_picker{"/"};
     std::vector<std::string> upd_entries;

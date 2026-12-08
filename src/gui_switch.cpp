@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <switch.h>
 #include "gui.hpp"
+#include "usb_switch.hpp"
 #include "nx2link/update.hpp"
 #include "nx2link/http.hpp"
 #include "nx2link/layout.hpp"
@@ -96,6 +97,7 @@ void install_runtime(){
 }
 struct Job {
     Thread thread{};std::mutex lock;std::atomic<bool> done{},cancel{};
+    std::vector<Flow::Game> usb_games;
     nlauncher::Request request;std::string message,result;bool success{},automatic{},english{},beta{};std::atomic<float> fraction{-1};
     nx2link::UpdateManifest manifest;std::filesystem::path executable;bool newer{};
     nx2link::Sw1ExtractInfo sw1_info{};std::string sw1_home,sw1_data,sw1_saves,sw1_name;
@@ -112,7 +114,16 @@ void work(void* arg){
         const bool updating=job.request.action==nlauncher::Action::CheckUpdate||job.request.action==nlauncher::Action::InstallUpdate;
         log=std::fopen(updating?"sdmc:/switch/n-launcher/logs/update-operation.log":"sdmc:/switch/n-launcher/logs/menu-operation.log","wb");
         auto fetch=[&](const std::string& url,const nx2link::UpdateSink& sink,uint64_t limit){nx2link::fetch_update_https(url,[&](const uint8_t* bytes,size_t n){if(job.cancel.load())throw std::runtime_error(job.tr("Atualização cancelada; aplicativo atual preservado","Update canceled; current application preserved"));sink(bytes,n);},limit);};
-        if(job.request.action==nlauncher::Action::CheckUpdate){
+        if(job.request.action==nlauncher::Action::ExtractUsb){
+            job.status(job.tr("Abrindo USB para extração…","Opening USB for extraction…"));
+            const auto target=nlauncher::extract_usb_game(job.request.path,job.request.id,job.request.update_path,
+                [&](const std::string& step,double fraction){job.status(step);job.fraction.store(float(fraction));},[&]{return job.cancel.load();});
+            job.result=std::string(job.tr("Jogo extraído no USB: ","Game extracted on USB: "))+target+
+                job.tr("\nL → Origem dos jogos → USB, depois X para reler. Mantenha o drive conectado durante o jogo.","\nL → Games from → USB, then X to rescan. Keep the drive connected while playing.");
+        }else if(job.request.action==nlauncher::Action::ScanUsb){
+            job.status(job.tr("Lendo USB (FAT32/exFAT)…","Reading USB (FAT32/exFAT)…"));
+            job.usb_games=nlauncher::scan_usb_games([&]{return job.cancel.load();});
+        }else if(job.request.action==nlauncher::Action::CheckUpdate){
             const auto channel=job.beta?nx2link::UpdateChannel::Beta:nx2link::UpdateChannel::Stable;
             job.status(job.beta?job.tr("Consultando build de testes (Beta) no GitHub…","Checking test build (Beta) on GitHub…"):job.tr("Consultando a versão pública no GitHub…","Checking public release on GitHub…"));
             job.manifest=nx2link::check_update(fetch,channel);
@@ -129,7 +140,7 @@ void work(void* arg){
                  (!job.request.id.empty()&&Flow::ReadSettings(std::string(Flow::kHome)+"/"+job.request.id+"/game.cfg")["force_lfs"]=="1")))){
             if(lfs_in_place()){
                 char rmsg[384]{};
-                lfs_put_back(rmsg,sizeof rmsg);
+                if(lfs_put_back(rmsg,sizeof rmsg)!=0)throw std::runtime_error(rmsg);
             }
             const bool launch_after=job.request.action==nlauncher::Action::LaunchSw1;
             if(launch_after){
@@ -138,7 +149,17 @@ void work(void* arg){
                 if(!lfs.usable)throw std::runtime_error(lfs.why[0]?lfs.why:job.tr("kaiHEN LayeredFS indisponível (atualize para 20261128.1+)","kaiHEN LayeredFS unavailable (update to 20261128.1+)"));
             }
             std::string tid=job.request.id;
-            if(job.request.path.empty()){
+            if(!job.request.usb_path.empty()){
+                if(tid.size()!=16)throw std::runtime_error("USB: invalid Title ID");
+                job.sw1_data="sdmc:/switch/n-launcher/"+tid;
+                job.sw1_home=job.sw1_data+"/usb-game";
+                job.sw1_saves=job.sw1_data+"/lfs-save";
+                job.sw1_name=job.request.title;
+                job.status(job.tr("Copiando código do USB; RomFS fica no drive…","Copying USB code; RomFS stays on the drive…"));
+                job.sw1_info=nlauncher::prepare_usb_game(job.request.usb_path,job.sw1_home,[&]{return job.cancel.load();});
+                char actual[17];std::snprintf(actual,sizeof actual,"%016llx",static_cast<unsigned long long>(job.sw1_info.title_id));
+                if(tid!=actual)throw std::runtime_error("USB: drive changed; rescan with X");
+            }else if(job.request.path.empty()){
                 if(tid.empty())throw std::runtime_error(job.tr("Title ID indisponível para jogo extraído","Title ID unavailable for extracted game"));
                 job.sw1_data="sdmc:/switch/n-launcher/"+tid;
                 job.sw1_home=job.sw1_data+"/game";
@@ -266,7 +287,7 @@ int main(int argc,char** argv){
             if(k.b)job->cancel.store(true);
             if(job->done.load()){
                 threadWaitForExit(&job->thread);threadClose(&job->thread);
-                if(job->success&&job->cancel.load()&&job->request.action==Action::Launch){job->success=false;job->result=menu.tr("Preparação cancelada antes de iniciar o jogo. Cache verificado preservado.","Preparation canceled before launching the game. Verified cache preserved.");}
+                if(job->success&&job->cancel.load()&&(job->request.action==Action::Launch||job->request.action==Action::LaunchSw1)){job->success=false;job->result=menu.tr("Preparação cancelada antes de iniciar o jogo. Cache verificado preservado.","Preparation canceled before launching the game. Verified cache preserved.");}
                 if(job->success&&job->request.action==Action::Launch){
                     const auto loader=Flow::OnCard(Flow::kGameNro);
                     const std::string args=nx2link::launch_arguments(loader,Flow::OnCard(job->request.path),menu_path,job->request.memory.loader_mb,menu.game_language_code());
@@ -360,13 +381,17 @@ int main(int argc,char** argv){
                         }
                     }
                     char lmsg[512]{};
+                    const std::string usb_image=job->request.usb_path.empty()?std::string{}:"usb:"+job->request.usb_path+"/romfs.bin";
+                    lfs_usb_image=usb_image.empty()?nullptr:usb_image.c_str();
                     const int lrc=lfs_launch(&lg,lmsg,sizeof lmsg);
+                    lfs_usb_image=nullptr;
                     if(lrc==0){framebufferClose(&fb);svcExitProcess();}
                     job->success=false;
                     job->result=lmsg[0]?std::string(lmsg):std::string(menu.tr("Não foi possível iniciar via LayeredFS.","Could not launch via LayeredFS."));
                 }
                 if(job->success&&job->request.action==Action::CheckUpdate&&job->cancel.load()){job->success=false;job->result=menu.tr("Verificação cancelada.","Check canceled.");}
-                if(job->success&&job->request.action==Action::CheckUpdate&&job->newer){pending_update=job->manifest;menu.offer_update(job->beta?(pending_update.version+" (Beta)"):pending_update.version,pending_update.size);}
+                if(job->success&&job->request.action==Action::ScanUsb)menu.set_usb_games(std::move(job->usb_games));
+                else if(job->success&&job->request.action==Action::CheckUpdate&&job->newer){pending_update=job->manifest;menu.offer_update(job->beta?(pending_update.version+" (Beta)"):pending_update.version,pending_update.size);}
                 else if(job->success&&job->request.action==Action::InstallUpdate)menu.offer_restart();
                 else if(job->automatic)menu.finish_auto_check(!job->success,job->cancel.load());
                 else menu.finish_job(job->success?menu.tr("Operação concluída","Operation complete"):menu.tr("Operação interrompida","Operation interrupted"),job->result+menu.tr("\nRegistro: /switch/n-launcher/logs/","\nLog: /switch/n-launcher/logs/"));
@@ -376,7 +401,7 @@ int main(int argc,char** argv){
         if(leave)break;
         // A newly displayed update prompt requires a fresh confirmation press.
         if(completed_job)k={};
-        auto req=menu.update(k);bool automatic_request=menu.begin_startup_check(req.action,bool(job));
+        auto req=menu.update(k);if(req.action==Action::None&&!job&&menu.begin_usb_scan())req.action=Action::ScanUsb;bool automatic_request=menu.begin_startup_check(req.action,bool(job));
         if(automatic_request)req.action=Action::CheckUpdate;
         if(req.action==Action::Exit)break;
         if(req.action==Action::Restart){

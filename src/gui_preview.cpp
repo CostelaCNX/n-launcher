@@ -19,6 +19,15 @@ int main(int argc,char** argv){
     key={};key.a=true;menu.update(key);save(menu,canvas,std::string(argv[2])+"/memory.ppm");
     key={};key.b=true;menu.update(key);
     key={};key.b=true;menu.update(key);key={};key.minus=true;menu.update(key);save(menu,canvas,std::string(argv[2])+"/folder.ppm");
+    nlauncher::Menu extraction;extraction.start();key={};key.y=true;extraction.update(key);key={};key.down=true;extraction.update(key);key={};key.a=true;extraction.update(key);
+    save(extraction,canvas,std::string(argv[2])+"/extract-destination.ppm");key={};key.down=true;extraction.update(key);key={};key.a=true;extraction.update(key);save(extraction,canvas,std::string(argv[2])+"/extract-usb-confirm.ppm");
+    extraction.report("Extraindo para USB","USB: Gravando RomFS…\nB cancela. Não remova o drive.",true,.4f);save(extraction,canvas,std::string(argv[2])+"/extract-usb-progress.ppm");
+    auto en_settings=Flow::ReadSettings(Flow::kMenuCfg);const auto restore_settings=en_settings;en_settings["language"]="en";Flow::WriteSettings(Flow::kMenuCfg,en_settings);
+    nlauncher::Menu en_extraction;en_extraction.start();key={};key.y=true;en_extraction.update(key);key={};key.down=true;en_extraction.update(key);key={};key.a=true;en_extraction.update(key);
+    save(en_extraction,canvas,std::string(argv[2])+"/extract-destination-en.ppm");key={};key.down=true;en_extraction.update(key);key={};key.a=true;en_extraction.update(key);save(en_extraction,canvas,std::string(argv[2])+"/extract-usb-confirm-en.ppm");Flow::WriteSettings(Flow::kMenuCfg,restore_settings);
     menu.report("Preparando o jogo","Conferindo módulos e integridade dos arquivos.\nO NUP original permanece intacto.",true,0.42f);
-    save(menu,canvas,std::string(argv[2])+"/progress.ppm");menu.offer_update("0.0.7",20000000);save(menu,canvas,std::string(argv[2])+"/update.ppm");return 0;
+    save(menu,canvas,std::string(argv[2])+"/progress.ppm");menu.offer_update("0.0.7",20000000);save(menu,canvas,std::string(argv[2])+"/update.ppm");nlauncher::Menu usbMenu;usbMenu.start();key={};key.l=true;usbMenu.update(key);key={};key.up=true;usbMenu.update(key);
+    save(usbMenu,canvas,std::string(argv[2])+"/usb-settings.ppm");key={};key.a=true;usbMenu.update(key);usbMenu.set_usb_games({});save(usbMenu,canvas,std::string(argv[2])+"/usb-empty.ppm");
+    Flow::Game ug;ug.id="0100000000001000";ug.title="Synthetic USB";ug.size=123456789;ug.usb_path="/Synthetic";ug.is_switch1=true;ug.format="usb";usbMenu.set_usb_games({ug});save(usbMenu,canvas,std::string(argv[2])+"/usb-library.ppm");
+    usbMenu.report("USB indisponível","O fork USB do kaiHEN requer hen/main e ro/main. Consulte o guia USB.");save(usbMenu,canvas,std::string(argv[2])+"/usb-error.ppm");return 0;
 }

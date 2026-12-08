@@ -116,14 +116,14 @@ std::string Menu::fit(std::string s,int width,int size){
 }
 void Menu::save(){auto cfg=Flow::ReadSettings(Flow::kMenuCfg);cfg["games"]=folder;Flow::WriteSettings(Flow::kMenuCfg,cfg);}
 void Menu::scan(){
-    games=Flow::ScanGames(folder);
+    games=source_usb?usb_games:Flow::ScanGames(folder);
     for(auto& g:games){
         if(!g.is_switch1&&g.format=="nup"&&!g.id.empty()&&Flow::ReadSettings(g.Folder()+"/game.cfg")["force_lfs"]=="1")
             g.is_switch1=true;
     }
-    if(library_filter==1){
+    if(!source_usb && library_filter==1){
         games.erase(std::remove_if(games.begin(),games.end(),[](const Flow::Game& g){return g.path.empty();}),games.end());
-    }else if(library_filter==2){
+    }else if(!source_usb && library_filter==2){
         games.erase(std::remove_if(games.begin(),games.end(),[](const Flow::Game& g){return !g.is_switch1||!sw1_extracted(g);}),games.end());
     }
     selected=std::min(selected,std::max(0,int(games.size())-1));
@@ -132,7 +132,9 @@ void Menu::scan(){
 std::string Menu::game_language_code()const{
     return (game_lang>=0&&game_lang<kGameLangCount)?std::string(kGameLangs[game_lang].code):std::string{};
 }
-void Menu::start(){auto cfg=Flow::ReadSettings(Flow::kMenuCfg);automatic_updates=cfg["check_updates"]!="0";startup_check_pending=automatic_updates;english=cfg["language"]=="en";beta_updates=cfg["update_channel"]=="beta";allow_exploit_donors=cfg["allow_exploit_donors"]=="1";library_filter=cfg["library_filter"]=="folder"?1:cfg["library_filter"]=="extracted"?2:0;game_lang=find_game_lang(cfg["game_language"]);if(cfg.count("games")&&Flow::IsFolder(cfg["games"]))folder=cfg["games"];scan();}
+void Menu::start(){auto cfg=Flow::ReadSettings(Flow::kMenuCfg);source_usb=cfg["source"]=="usb";usb_scan_pending=source_usb;automatic_updates=cfg["check_updates"]!="0";startup_check_pending=automatic_updates;english=cfg["language"]=="en";beta_updates=cfg["update_channel"]=="beta";allow_exploit_donors=cfg["allow_exploit_donors"]=="1";library_filter=cfg["library_filter"]=="folder"?1:cfg["library_filter"]=="extracted"?2:0;game_lang=find_game_lang(cfg["game_language"]);if(cfg.count("games")&&Flow::IsFolder(cfg["games"]))folder=cfg["games"];scan();}
+bool Menu::begin_usb_scan(){if(!usb_scan_pending||working||!in_library())return false;usb_scan_pending=false;return true;}
+void Menu::set_usb_games(std::vector<Flow::Game> list){working=false;cancel=false;usb_games=std::move(list);screen=Screen::Library;scan();}
 void Menu::folders(){dirs=Flow::ListFolders(picker);dirs.erase(std::remove_if(dirs.begin(),dirs.end(),[](const std::string& s){auto tail=s.size()>=4?s.substr(s.size()-4):"";std::transform(tail.begin(),tail.end(),tail.begin(),[](unsigned char c){return std::tolower(c);});return tail==".nup"||tail==".nsp"||tail==".nsz"||tail==".xci";}),dirs.end());folder_cursor=0;}
 std::vector<std::string> Menu::message_lines(){
     std::vector<std::string> lines;std::istringstream input(detail);std::string paragraph;
@@ -143,8 +145,13 @@ void Menu::report(std::string t,std::string d,bool b,float f){title=std::move(t)
 void Menu::finish_job(std::string t,std::string d){report(std::move(t),std::move(d));}
 Request Menu::request(Action action){
     if(action==Action::None)return {};
+    if(!games[selected].usb_path.empty()){
+        if(action==Action::LaunchSw1||action==Action::Launch||action==Action::ListDonors)
+            return {action==Action::Launch?Action::LaunchSw1:action,{},games[selected].id,games[selected].title,{},{},games[selected].usb_path};
+        report(tr("Jogo no USB","USB game"),tr("USB usa pastas extraídas. Mantenha o drive conectado. Use A para iniciar.","USB uses extracted folders. Keep the drive connected. Press A to launch."));return {};
+    }
     const auto upd=games[selected].format!="nup"?effective_update(games[selected]):std::string{};
-    if(action==Action::LaunchSw1||action==Action::ListDonors){return {action,games[selected].path,games[selected].id,games[selected].title,{},upd};}
+    if(action==Action::LaunchSw1||action==Action::ListDonors||action==Action::ExtractUsb){return {action,games[selected].path,games[selected].id,games[selected].title,{},upd};}
     try{auto cfg=game_settings(games[selected]);return {action,games[selected].path,games[selected].id,games[selected].title,{nx2link::parse_memory(cfg["memory"],true),nx2link::parse_memory(cfg["room"],false)},upd};}
     catch(const std::exception& e){report(tr("Perfil de memória inválido","Invalid memory profile"),std::string(e.what())+tr(". Abra Memória por jogo para restaurar o automático.",". Open Per-game memory to restore Automatic."));return {};}
 }
@@ -299,8 +306,8 @@ Request Menu::update(Keys k){
     if(working){if(k.b)cancel=true;return {};}
     if(screen==Screen::Settings){
         if(k.b){screen=Screen::Library;return {};}
-        if(k.up)settings_cursor=(settings_cursor+5)%6;
-        if(k.down)settings_cursor=(settings_cursor+1)%6;
+        if(k.up)settings_cursor=(settings_cursor+6)%7;
+        if(k.down)settings_cursor=(settings_cursor+1)%7;
         if(k.a||k.left||k.right){
             auto cfg=Flow::ReadSettings(Flow::kMenuCfg);
             if(settings_cursor==0){
@@ -325,6 +332,9 @@ Request Menu::update(Keys k){
                 cfg["game_language"]=kGameLangs[next].code;
                 if(Flow::WriteSettings(Flow::kMenuCfg,cfg))game_lang=next;
                 else report(tr("Não foi possível salvar","Could not save"),tr("A preferência anterior foi mantida.","The previous preference was kept."));
+            }else if(settings_cursor==6){
+                const bool next=!source_usb;cfg["source"]=next?"usb":"sd";
+                if(Flow::WriteSettings(Flow::kMenuCfg,cfg)){source_usb=next;usb_scan_pending=next;selected=0;scan();screen=Screen::Library;}
             }else{
                 const bool next=!allow_exploit_donors;
                 cfg["allow_exploit_donors"]=next?"1":"0";
@@ -338,6 +348,20 @@ Request Menu::update(Keys k){
                 }else report(tr("Não foi possível salvar","Could not save"),tr("A preferência anterior foi mantida.","The previous preference was kept."));
             }
         }
+        return {};
+    }
+    if(screen==Screen::ExtractDestination){
+        if(k.b){screen=Screen::Options;return {};}
+        if(k.up||k.down||k.left||k.right)extraction_cursor=1-extraction_cursor;
+        if(k.a){
+            if(extraction_cursor==0){screen=Screen::Library;return request(Action::Prepare);}
+            screen=Screen::ConfirmUsb;
+        }
+        return {};
+    }
+    if(screen==Screen::ConfirmUsb){
+        if(k.b){screen=Screen::ExtractDestination;return {};}
+        if(k.a){screen=Screen::Library;return request(Action::ExtractUsb);}
         return {};
     }
     if(screen==Screen::Message){
@@ -472,11 +496,12 @@ Request Menu::update(Keys k){
     }
     if(screen==Screen::Options){
         if(k.b){screen=Screen::Library;return {};}
-        const int max_row=games[selected].is_switch1?7:8;
+        const int max_row=games[selected].usb_path.empty()?(games[selected].is_switch1?7:8):0;
         if(k.up&&cursor>0)--cursor;
         if(k.down&&cursor<max_row)++cursor;
         if(k.a){
             auto& g=games[selected];
+            if(!g.usb_path.empty()&&cursor!=0){report(tr("Jogo no USB","USB game"),tr("O drive é somente leitura. Extração, exclusão e modo ficam na biblioteca SD.","The drive is read-only. Extraction, deletion and mode changes use the SD library."));return {};}
             auto handle_mods=[&]()->Request{
                 if(g.id.empty()){
                     report(tr("Mods","Mods"),tr("Abra ou prepare este jogo uma vez para identificar o Title ID e criar a pasta de mods.","Open or prepare this game once to identify its Title ID and create the mods folder."));
@@ -491,6 +516,9 @@ Request Menu::update(Keys k){
                 screen=Screen::Mods;
                 return {};
             };
+            if(cursor==1&&!g.path.empty()&&g.usb_path.empty()){
+                extraction_cursor=0;screen=Screen::ExtractDestination;return {};
+            }
             if(g.is_switch1){
                 if(cursor==0){screen=Screen::Library;return request(Action::ListDonors);}
                 if(cursor==1){screen=Screen::Library;return request(Action::Prepare);}
@@ -600,8 +628,9 @@ Request Menu::update(Keys k){
         Flow::WriteSettings(Flow::kMenuCfg,cfg);
         scan();return {};
     }
+    if(k.minus&&source_usb){report(tr("Biblioteca USB","USB library"),tr("Pastas com exefs/, info.txt e romfs.bin. X relê. L → Origem dos jogos volta ao SD.","Folders with exefs/, info.txt and romfs.bin. X rescans. L → Games from returns to SD."));return {};}
     if(k.minus){picker=Flow::IsFolder(folder)?folder:"/";folders();screen=Screen::Picker;return {};}
-    if(k.x){scan();return {};}
+    if(k.x){if(source_usb)return {Action::ScanUsb,{},{}};scan();return {};}
     if(games.empty())return {};
     if(k.right&&selected+1<int(games.size()))++selected;
     if(k.left&&selected>0)--selected;
@@ -642,7 +671,7 @@ void Menu::draw(Canvas& c){
     c.FillRoundRect(19,27,48,48,14,accent);text(c,32,61,"N",32,bg);
     c.FillRoundRect(20,132,47,47,12,MakeColor(36,72,69));
     for(int dx:{0,12})for(int dy:{0,12})c.FillRoundRect(32+dx,144+dy,9,9,2,accent);
-    text(c,28,687,"SD",16,muted);
+    text(c,28,687,source_usb?"USB":"SD",16,muted);
     text(c,116,53,"N Launcher",29);text(c,116,80,tr("Sua biblioteca, direto no console.","Your library, right on the console."),16,muted);
     c.FillRoundRect(1040,31,202,34,17,panel);text(c,1058,54,"SWITCH 2  /  " NX2LINK_VERSION,14,accent);
     c.FillRect(115,101,1128,1,line);
@@ -652,10 +681,10 @@ void Menu::draw(Canvas& c){
     text(c,875,139,tr("L  Ajustes","L  Settings"),14,muted);
     text(c,1050,139,std::to_string(games.size())+tr(" jogos encontrados"," games found"),14,muted);
     if(games.empty()){
-        text(c,155,260,tr("Sua biblioteca começa aqui","Your library starts here"),36);
-        text(c,155,305,tr("Escolha a pasta onde estão seus jogos NUP.","Choose the folder containing your NUP games."),22,muted);
-        text(c,155,344,tr("Arquivos completos e pastas com partes 00, 01… são aceitos.","Single files and split folders (00, 01…) are supported."),18,muted);
-        c.FillRoundRect(155,387,260,52,12,accent);text(c,174,421,tr("−  Escolher pasta","−  Choose folder"),22,bg);
+        text(c,155,260,source_usb?tr("Biblioteca USB vazia","USB library empty"):tr("Sua biblioteca começa aqui","Your library starts here"),36);
+        text(c,155,305,source_usb?tr("Use pastas com exefs/, info.txt e romfs.bin.","Use folders with exefs/, info.txt and romfs.bin."):tr("Escolha a pasta onde estão seus jogos NUP.","Choose the folder containing your NUP games."),22,muted);
+        text(c,155,344,source_usb?tr("X relê o USB. L → Origem dos jogos volta ao SD.","X rescans USB. L → Games from returns to SD."):tr("Arquivos completos e pastas com partes 00, 01… são aceitos.","Single files and split folders (00, 01…) are supported."),18,muted);
+        c.FillRoundRect(155,387,260,52,12,accent);text(c,174,421,source_usb?tr("X  Reler USB","X  Rescan USB"):tr("−  Escolher pasta","−  Choose folder"),22,bg);
     }else{
         const int page=selected/6*6;
         for(int i=page;i<std::min(page+6,int(games.size()));++i){
@@ -676,7 +705,7 @@ void Menu::draw(Canvas& c){
             text(c,x+158,y+153,Flow::HumanSize(g.size),17,muted);
             const auto sw1_color=MakeColor(96,198,255);
             const auto plat_color=g.is_switch1?sw1_color:accent;
-            std::string badge=g.format=="nup"?(g.is_switch1?"SW1 · NUP":"SW2 · NUP"):(g.format=="xci"?"SW1 · XCI":g.format=="nsz"?"SW1 · NSZ":g.format=="sw1"?tr("SW1 · PRONTO","SW1 · READY"):"SW1 · NSP");
+            std::string badge=!g.usb_path.empty()?"USB · LayeredFS":g.format=="nup"?(g.is_switch1?"SW1 · NUP":"SW2 · NUP"):(g.format=="xci"?"SW1 · XCI":g.format=="nsz"?"SW1 · NSZ":g.format=="sw1"?tr("SW1 · PRONTO","SW1 · READY"):"SW1 · NSP");
             if(g.parts>1)badge+=" · "+std::to_string(g.parts)+tr("P","P");
             if(!g.update_path.empty())badge+=" · +UPD";
             text(c,x+16,y+180,badge,12,plat_color);
@@ -684,7 +713,7 @@ void Menu::draw(Canvas& c){
         }
     }
     if(!update_notice.empty())text(c,116,607,fit(update_notice,1125,16),16,muted);
-    c.FillRoundRect(116,620,1125,37,9,panel);text(c,132,644,fit(folder,1080,15),15,muted);
+    c.FillRoundRect(116,620,1125,37,9,panel);text(c,132,644,fit(source_usb?tr("USB · X reler · mantenha o drive conectado durante o jogo","USB · X rescan · keep the drive connected while playing"):folder,1080,15),15,muted);
     text(c,117,692,tr("A  Jogar","A  Play"),19,accent);text(c,258,692,tr("Y  Opções","Y  Options"),18);text(c,430,692,tr("X  Recarregar","X  Refresh"),18,muted);
     text(c,641,692,tr("−  Pasta","−  Folder"),18,muted);text(c,813,692,tr("R  Atualizações","R  Updates"),18,muted);text(c,1123,692,tr("+  Sair","+  Exit"),18,muted);
     if(screen!=Screen::Library){
@@ -698,7 +727,8 @@ void Menu::draw(Canvas& c){
                 tr("Canal de atualização","Update channel"),
                 tr("Filtro da biblioteca","Library filter"),
                 tr("Idioma dos jogos (Switch 2)","Game language (Switch 2)"),
-                tr("Doador manual de exploit (SW1)","Manual exploit donor (SW1)")
+                tr("Doador manual de exploit (SW1)","Manual exploit donor (SW1)"),
+                tr("Origem dos jogos","Games from")
             };
             const char* gl_val=english?kGameLangs[game_lang].en:kGameLangs[game_lang].pt;
             const char* s_values[]={
@@ -707,15 +737,18 @@ void Menu::draw(Canvas& c){
                 beta_updates?tr("Testes (Beta)","Test (Beta)"):tr("Estável","Stable"),
                 filter_label,
                 gl_val,
-                allow_exploit_donors?tr("Permitido (risco!)","Allowed (risk!)"):tr("Bloqueado","Blocked")
+                allow_exploit_donors?tr("Permitido (risco!)","Allowed (risk!)"):tr("Bloqueado","Blocked"),
+                source_usb?"USB":"SD"
             };
-            for(int i=0;i<6;++i){
-                int y=192+i*44;
-                c.FillRoundRect(265,y,750,38,9,settings_cursor==i?MakeColor(36,72,69):bg);
-                text(c,283,y+26,s_labels[i],18,settings_cursor==i?accent:white);
-                text(c,785,y+26,fit(s_values[i],215,16),16,accent);
+            for(int i=0;i<7;++i){
+                int y=192+i*38;
+                c.FillRoundRect(265,y,750,32,9,settings_cursor==i?MakeColor(36,72,69):bg);
+                text(c,283,y+23,s_labels[i],18,settings_cursor==i?accent:white);
+                text(c,785,y+23,fit(s_values[i],215,16),16,accent);
             }
-            const char* s_help=settings_cursor==0
+            const char* s_help=settings_cursor==6
+                ?tr("Experimental. Pastas em FAT32/exFAT via fork USB do kaiHEN (hen + ro). Mantenha o drive conectado; X relê. NUP/NSP/XCI usam SD.","Experimental. FAT32/exFAT folders via the kaiHEN USB fork (hen + ro). Keep the drive connected; X rescans. NUP/NSP/XCI use SD.")
+                :settings_cursor==0
                 ?tr("Ao abrir o N Launcher, consulta se existe uma nova versão. Você confirma antes de baixar e instalar. A opção R continua disponível.",
                     "Checks for a new release when N Launcher starts. You confirm before anything is downloaded or installed. R remains available anytime.")
                 :settings_cursor==1
@@ -734,6 +767,20 @@ void Menu::draw(Canvas& c){
                     "Allows exploit titles (Civ VII, SmileBASIC 4, Seedsow) in MANUAL donor selection. Never used automatically. Risk of affecting your exploit save!");
             int y=476;for(const auto& row:WrapLines(font,s_help,16,720)){text(c,273,y,row,16,muted);y+=23;}
             text(c,273,578,tr("A / Esq / Dir  Alterar   ·   B  Voltar","A / Left / Right  Change   ·   B  Back"),18,accent);
+        }else if(screen==Screen::ExtractDestination){
+            text(c,270,175,tr("Destino da extração","Extraction destination"),28);
+            text(c,270,215,fit(games[selected].title,730,19),19,muted);
+            const char* choices[]={games[selected].is_switch1?tr("SD — Extrair sem iniciar","SD — Extract without launching"):tr("SD — Preparar para o loader direto","SD — Prepare for the direct loader"),tr("USB — Extrair jogo completo","USB — Extract the complete game")};
+            for(int i=0;i<2;++i){const int y=265+i*60;c.FillRoundRect(265,y,750,48,9,extraction_cursor==i?panel:bg);text(c,285,y+31,choices[i],21,extraction_cursor==i?accent:white);}
+            text(c,273,445,tr("USB: FAT32 ou exFAT. O arquivo original fica no SD.","USB: FAT32 or exFAT. The source stays on SD."),18,muted);
+            text(c,273,480,tr("Um jogo já existente no destino não será substituído.","An existing destination game will not be replaced."),18,muted);
+            text(c,273,568,tr("A  Escolher   ·   B  Voltar","A  Select   ·   B  Back"),18,accent);
+        }else if(screen==Screen::ConfirmUsb){
+            text(c,270,175,tr("Gravar este jogo no USB?","Write this game to USB?"),28);
+            text(c,270,220,fit(games[selected].title,730,19),19,white);
+            const char* help=tr("O app vai criar uma nova pasta e gravar o jogo diretamente no USB. Não remova o drive durante a operação. FAT32 usa partes 00, 01…; exFAT mantém um arquivo. B cancela a extração. Uma saída incompleta não aparece na biblioteca. O arquivo original e os saves são preservados.","The app will create a new folder and write the game directly to USB. Keep the drive connected. FAT32 uses parts 00, 01…; exFAT keeps one file. B cancels extraction. Incomplete output stays hidden from the library. Source files and saves are preserved.");
+            int y=275;for(const auto& row:WrapLines(font,help,18,720)){text(c,273,y,row,18,muted);y+=27;}
+            text(c,273,568,tr("A  Confirmar gravação   ·   B  Voltar","A  Confirm writing   ·   B  Back"),18,accent);
         }else if(screen==Screen::Picker){
             text(c,270,171,tr("Onde estão seus jogos?","Where are your games?"),28);text(c,270,207,fit(picker,730,16),16,accent);
             if(dirs.empty())text(c,273,274,tr("Nenhuma subpasta. Y seleciona esta pasta.","No subfolders. Press Y to use this folder."),19,muted);
@@ -752,7 +799,7 @@ void Menu::draw(Canvas& c){
             }
             text(c,270,175,tr("Opções do jogo","Game options"),28);text(c,270,210,fit(sub,730,18),18,muted);
             std::string row_str[9];
-            const int nrows=g.is_switch1?8:9;
+            const int nrows=g.usb_path.empty()?(g.is_switch1?8:9):1;
             int active_mods=0;
             for(const auto& m:mod_entries)if(m.enabled)++active_mods;
             const std::string mods_row=!mod_entries.empty()
@@ -765,7 +812,7 @@ void Menu::draw(Canvas& c){
                 row_str[0]=tr("Doador (LayeredFS)","Donor title (LayeredFS)");
                 row_str[1]=!upd.empty()
                     ?(std::string(tr("Aplicar update","Apply update"))+(g.update_version.empty()?"":(" v"+g.update_version))+tr(" / Re-extrair"," / Re-extract"))
-                    :tr("Extrair jogo sem iniciar","Extract game without launching");
+                    :tr("Extrair jogo → SD / USB…","Extract game → SD / USB…");
                 row_str[2]=g.format=="nup"
                     ?((g.id.size()>=2&&!(g.id[0]=='0'&&g.id[1]=='1'))
                         ?tr("Modo: LayeredFS (voltar p/ Loader direto)","Mode: LayeredFS (switch to Direct loader)")
@@ -786,7 +833,7 @@ void Menu::draw(Canvas& c){
                 row_str[7]=mods_row;
             }else{
                 row_str[0]=tr("Memória por jogo","Per-game memory");
-                row_str[1]=tr("Preparar e verificar jogo","Prepare and verify game");
+                row_str[1]=tr("Preparar no SD / Extrair para USB…","Prepare on SD / Extract to USB…");
                 row_str[2]=tr("Conferir integridade do índice","Inspect index integrity");
                 row_str[3]=tr("Testar carregador da sessão","Test session loader");
                 row_str[4]=tr("Ver registros da última operação","View last operation logs");

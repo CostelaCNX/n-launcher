@@ -10,6 +10,7 @@
 #include <sstream>
 #ifdef __SWITCH2__
 #include "archive.hpp"
+#include "usb/usb_output.h"
 #include <chrono>
 #include <condition_variable>
 #include <deque>
@@ -20,6 +21,12 @@
 
 namespace nx2link {
 namespace {
+
+bool safe_exefs_filename(const std::string& name) {
+    return !name.empty() && name.size()<=255 && name!="." && name!=".." &&
+        name.find_first_of("/\\:")==std::string::npos &&
+        std::none_of(name.begin(),name.end(),[](unsigned char c){return c<32;});
+}
 
 uint32_t rd32(const uint8_t* p) {
     return uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24;
@@ -842,9 +849,18 @@ bool stream_ctr_to_file(CachedReader& reader, uint64_t nca_base, uint64_t rel_of
     return true;
 }
 
+void check_usb_output_space(const std::filesystem::path& path,uint64_t required) {
+    if(path.u8string().rfind("usbout:",0)!=0)return;
+    std::error_code ec;const auto available=std::filesystem::space(path,ec);
+    constexpr uint64_t reserve=16ull<<20;
+    if(ec || required>UINT64_MAX-reserve || available.available<required+reserve)
+        throw std::runtime_error("USB: insufficient free space for extracted game and metadata");
+}
+
 bool can_create_large_file(const std::filesystem::path& path, uint64_t size) {
     if (size < 0xFFFFF000ull) return true;
 #ifdef __SWITCH2__
+    if (path.u8string().rfind("usbout:", 0) == 0) return usb_output_is_exfat() != 0;
     // Probe FAT32 vs exFAT directly via Horizon FS: FAT32 rejects files >= 4 GiB immediately.
     FsFileSystem* sd = fsdevGetDeviceFileSystem("sdmc");
     if (!sd) return false;
@@ -1233,6 +1249,7 @@ bool unpack_exefs_buffer(const std::vector<uint8_t>& exefs_buf, const std::files
         size_t nlen = 0;
         while (noff + nlen < str_sz && strs[noff + nlen] != 0) ++nlen;
         const std::string name(reinterpret_cast<const char*>(strs + noff), nlen);
+        if(!safe_exefs_filename(name)){error="Nome ExeFS inválido";return false;}
         present_mods.push_back(name);
         std::ofstream modf(stage / "exefs" / std::filesystem::u8path(name), std::ios::binary);
         if (!modf) { error = "Falha ao gravar exefs/" + name; return false; }
@@ -1546,6 +1563,7 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
         const uint64_t eff_exefs_size = has_upd ? upd_exefs_size : exefs_size;
         const uint64_t eff_romfs_size = (has_upd && upd_romfs_sec >= 0) ? upd_romfs_size : romfs_size;
         const uint64_t total_bytes = eff_exefs_size + eff_romfs_size;
+        check_usb_output_space(stage,total_bytes);
         uint64_t done_bytes = 0, last_report_bytes = 0;
         uint32_t files_done = 0;
         CachedReader reader(input);
@@ -1681,6 +1699,7 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
             size_t nlen = 0;
             while (noff + nlen < str_sz && strs[noff + nlen] != 0) ++nlen;
             const std::string name(reinterpret_cast<const char*>(strs + noff), nlen);
+        if(!safe_exefs_filename(name)){error="Nome ExeFS inválido";return false;}
             present_mods.push_back(name);
             const fs::path dst = stage / "exefs" / fs::u8path(name);
             if (!stream_ctr_to_file(exefs_r, exefs_nca_off, pdata + off, sz, cur_exefs_key, exefs_ctr, dst,
@@ -1779,7 +1798,7 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
             const fs::path romfs_bin = stage / "romfs.bin";
             const uint64_t part_size = parted_size_for(romfs_bin, romfs_size);
             bool loose = false;
-            if (part_size) {
+            if (part_size && stage.u8string().rfind("usbout:",0)!=0) {
                 // FAT32: loose romfs/ files (any kaiHEN) when each of them fits on the card; else romfs.bin in parts
                 // (kaiHEN 20261201+), as one file of 4 GiB or more can't be stored loose either.
                 uint8_t rhead[0x50]{};
@@ -2152,6 +2171,7 @@ bool extract_nup_for_layered(const Input& input, const std::filesystem::path& ou
         fs::create_directories(stage / "exefs", ec);
         if (ec) { error = "Não foi possível criar pasta exefs/"; return false; }
 
+        check_usb_output_space(stage,total_bytes);
         CachedReader reader(input);
         std::vector<uint8_t> in_buf(4u << 20), out_buf(2u << 20);
         std::unique_ptr<ZSTD_DCtx, decltype(&ZSTD_freeDCtx)> zctx(ZSTD_createDCtx(), ZSTD_freeDCtx);
@@ -2272,12 +2292,13 @@ bool extract_nup_for_layered(const Input& input, const std::filesystem::path& ou
 
         if (progress) progress("Extraindo ExeFS do NUP…", 0.01);
         for (const auto& [nm, fidx] : exefs_map) {
+            if(!safe_exefs_filename(nm)){error="Nome ExeFS inválido";return false;}
             const auto fmeta = arch.file(fidx);
             const fs::path dst = stage / "exefs" / nm;
-            std::FILE* fp = std::fopen(dst.string().c_str(), "wb");
+            std::unique_ptr<std::FILE, decltype(&std::fclose)> fp(std::fopen(dst.string().c_str(), "wb"), &std::fclose);
             if (!fp) { error = "Não foi possível criar exefs/" + nm; return false; }
-            const bool ok = stream_nup_file(fmeta, fp, "Extraindo ExeFS");
-            if (std::fclose(fp) != 0 || !ok) return false;
+            const bool ok = stream_nup_file(fmeta, fp.get(), "Extraindo ExeFS");
+            if (std::fclose(fp.release()) != 0 || !ok) return false;
         }
         static const char* const kStubMods[] = {
             "rtld", "main", "subsdk0", "subsdk1", "subsdk2", "subsdk3",

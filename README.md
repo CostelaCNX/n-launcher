@@ -35,6 +35,8 @@ N Launcher displays Switch 1 `.nsp`, `.xci`, `.nsz` and `01...` `.nup` backups (
 
 ## Installation and updates
 
+**Experimental USB source (development build):** read extracted game folders from a FAT32/exFAT drive through the nx2 kaiHEN USB fork. Select **L → Games from → USB**; **X** rescans. RomFS stays on the drive; code and saves use SD. This route requires both fork files and does not accept USB NUP/NSP/XCI containers. SD containers can also be extracted directly to USB through **Y → Options → Extract / Prepare → USB**, with write confirmation and no replacement of an existing game. Console validation is pending. See [USB requirements and limitations](docs/USB.md).
+
 Download the ZIP from the [latest release](https://github.com/davidkalil10/n-launcher/releases/latest) and extract it to your SD card. The application is installed at **`/switch/n-launcher/n-launcher.nro`**. Open **N Launcher** through hbmenu with kaiHEN active. Replacing the NRO does not require rebooting or reactivating kaiHEN.
 
 New installations are manual. **Versions 0.0.8 and earlier need a manual upgrade to 0.0.9 or newer** because their TLS connection setup can fail before downloading. From version 0.0.11, a startup check looks for new releases automatically. Review and confirm the available version before anything is downloaded or installed. Use **L — App settings** to disable startup checks, or **R — Updates** to check manually. Connection errors return to the library and do not prevent game operations. The downloaded NRO is verified before replacement, and the previous copy is kept until the new version starts and confirms the update. See [updates and recovery](docs/UPDATES.md).

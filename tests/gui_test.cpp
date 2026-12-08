@@ -3,7 +3,7 @@
 #include <cassert>
 #include <iostream>
 int main(int argc,char** argv){
-    assert(argc==2);Flow::SetCardRoot(argv[1]);
+    assert(argc==2);Flow::SetCardRoot(argv[1]);Flow::WriteSettings(Flow::kMenuCfg,{});
     auto games=Flow::ScanGames(Flow::kDefaultGames);assert(games.size()==6);unsigned split=0;bool accented=false;
     for(const auto& game:games){assert(game.error.empty());assert(!game.id.empty());split+=game.parts==2;accented|=game.title=="Café Nebula";}
     assert(split==2&&accented);
@@ -13,13 +13,18 @@ int main(int argc,char** argv){
     auto cfg=Flow::ReadSettings(games[0].Folder()+"/game.cfg");assert(cfg["memory"]=="2048"&&cfg["room"]=="128"&&cfg["save"]=="slot 2"&&cfg["mods"]=="night");
     keys={};keys.b=true;menu.update(keys);keys={};keys.a=true;auto launch=menu.update(keys);assert(launch.action==nlauncher::Action::Launch&&launch.memory.game_mb==2048&&launch.memory.loader_mb==128);
     keys={};keys.y=true;menu.update(keys);keys={};keys.a=true;menu.update(keys);keys={};keys.x=true;menu.update(keys);keys={};keys.a=true;menu.update(keys);keys={};keys.b=true;menu.update(keys);
-    keys={};keys.y=true;menu.update(keys);keys={};keys.down=true;menu.update(keys);keys={};keys.a=true;assert(menu.update(keys).action==nlauncher::Action::Prepare);
+    keys={};keys.y=true;menu.update(keys);keys={};keys.down=true;menu.update(keys);keys={};keys.a=true;assert(menu.update(keys).action==nlauncher::Action::None);keys={};keys.a=true;assert(menu.update(keys).action==nlauncher::Action::Prepare);
     menu.report("Teste","Progresso",true,.5f);assert(menu.update(keys).action==nlauncher::Action::None);
     keys={};keys.b=true;assert(menu.update(keys).action==nlauncher::Action::None);assert(menu.wants_cancel());
     menu.finish_job("OK","Concluído");menu.update(keys);keys={};keys.minus=true;menu.update(keys);keys={};keys.y=true;menu.update(keys);
     auto settings=Flow::ReadSettings(Flow::kMenuCfg);assert(settings["games"]==Flow::kDefaultGames);
     nlauncher::Menu again;again.start();keys={};keys.a=true;assert(again.update(keys).action==nlauncher::Action::Launch);
     keys={};keys.r=true;assert(again.update(keys).action==nlauncher::Action::CheckUpdate);again.offer_update("0.0.7",20000000);keys={};keys.a=true;assert(again.update(keys).action==nlauncher::Action::InstallUpdate);again.offer_restart();keys={};keys.b=true;assert(again.update(keys).action==nlauncher::Action::Exit);
+    nlauncher::Menu extractMenu;extractMenu.start();keys={};keys.y=true;extractMenu.update(keys);keys={};keys.down=true;extractMenu.update(keys);keys={};keys.a=true;assert(extractMenu.update(keys).action==nlauncher::Action::None);
+    keys={};keys.down=true;extractMenu.update(keys);keys={};keys.a=true;assert(extractMenu.update(keys).action==nlauncher::Action::None);
+    keys={};keys.b=true;assert(extractMenu.update(keys).action==nlauncher::Action::None);keys={};keys.a=true;assert(extractMenu.update(keys).action==nlauncher::Action::None);
+    keys={};keys.a=true;const auto extraction=extractMenu.update(keys);assert(extraction.action==nlauncher::Action::ExtractUsb&&!extraction.path.empty());
+    assert(Flow::ReadSettings(games[0].Folder()+"/game.cfg")["force_lfs"]!="1");
     nlauncher::Menu startup;startup.start();assert(startup.startup_updates_enabled());
     assert(startup.begin_startup_check(nlauncher::Action::None,false));assert(!startup.begin_startup_check(nlauncher::Action::None,false));
     nlauncher::Menu delayed;delayed.start();assert(!delayed.begin_startup_check(nlauncher::Action::None,true));assert(delayed.begin_startup_check(nlauncher::Action::None,false));
@@ -45,11 +50,18 @@ int main(int argc,char** argv){
     keys={};keys.zr=true;betaMenu.update(keys);assert(Flow::ReadSettings(Flow::kMenuCfg)["library_filter"]=="folder");
     keys={};keys.zr=true;betaMenu.update(keys);assert(Flow::ReadSettings(Flow::kMenuCfg)["library_filter"]=="extracted");
     keys={};keys.zr=true;betaMenu.update(keys);assert(Flow::ReadSettings(Flow::kMenuCfg)["library_filter"]=="all");
-    keys={};keys.l=true;betaMenu.update(keys);keys={};keys.up=true;betaMenu.update(keys);keys={};keys.up=true;betaMenu.update(keys);keys={};keys.right=true;betaMenu.update(keys);keys={};keys.right=true;betaMenu.update(keys);assert(betaMenu.game_language_code()=="es-419");keys={};keys.b=true;betaMenu.update(keys);
+    keys={};keys.l=true;betaMenu.update(keys);keys={};keys.up=true;betaMenu.update(keys);keys={};keys.up=true;betaMenu.update(keys);keys={};keys.up=true;betaMenu.update(keys);keys={};keys.right=true;betaMenu.update(keys);keys={};keys.right=true;betaMenu.update(keys);assert(betaMenu.game_language_code()=="es-419");keys={};keys.b=true;betaMenu.update(keys);
     assert(Flow::ReadSettings(Flow::kMenuCfg)["game_language"]=="es-419");
     nlauncher::Menu langReload;langReload.start();assert(langReload.game_language_code()=="es-419");assert(!langReload.allow_exploit_manual());
-    keys={};keys.l=true;langReload.update(keys);keys={};keys.up=true;langReload.update(keys);keys={};keys.a=true;langReload.update(keys);assert(langReload.allow_exploit_manual());assert(Flow::ReadSettings(Flow::kMenuCfg)["allow_exploit_donors"]=="1");keys={};keys.b=true;langReload.update(keys);
-    keys={};keys.l=true;langReload.update(keys);keys={};keys.up=true;langReload.update(keys);keys={};keys.a=true;langReload.update(keys);assert(!langReload.allow_exploit_manual());assert(Flow::ReadSettings(Flow::kMenuCfg)["allow_exploit_donors"]=="0");keys={};keys.b=true;langReload.update(keys);
+    keys={};keys.l=true;langReload.update(keys);keys={};keys.up=true;langReload.update(keys);keys={};keys.up=true;langReload.update(keys);keys={};keys.a=true;langReload.update(keys);assert(langReload.allow_exploit_manual());assert(Flow::ReadSettings(Flow::kMenuCfg)["allow_exploit_donors"]=="1");keys={};keys.b=true;langReload.update(keys);
+    keys={};keys.l=true;langReload.update(keys);keys={};keys.up=true;langReload.update(keys);keys={};keys.up=true;langReload.update(keys);keys={};keys.a=true;langReload.update(keys);assert(!langReload.allow_exploit_manual());assert(Flow::ReadSettings(Flow::kMenuCfg)["allow_exploit_donors"]=="0");keys={};keys.b=true;langReload.update(keys);
+    nlauncher::Menu usbMenu;usbMenu.start();
+    keys={};keys.l=true;usbMenu.update(keys);keys={};keys.up=true;usbMenu.update(keys);keys={};keys.a=true;usbMenu.update(keys);
+    assert(usbMenu.usb_selected()&&usbMenu.begin_usb_scan());assert(!usbMenu.begin_usb_scan());
+    Flow::Game ug;ug.id="0100000000001000";ug.title="Synthetic USB";ug.usb_path="/Synthetic";ug.format="usb";ug.is_switch1=true;
+    usbMenu.set_usb_games({ug});keys={};keys.a=true;auto ur=usbMenu.update(keys);assert(ur.action==nlauncher::Action::LaunchSw1&&ur.usb_path=="/Synthetic");
+    keys={};keys.x=true;assert(usbMenu.update(keys).action==nlauncher::Action::ScanUsb);
+    keys={};keys.l=true;usbMenu.update(keys);keys={};keys.up=true;usbMenu.update(keys);keys={};keys.a=true;usbMenu.update(keys);assert(!usbMenu.usb_selected());
     enabled.report("Auto","",true);enabled.finish_auto_check(false);assert(enabled.in_library()&&!enabled.busy());
     assert(!Flow::Exists(games[0].Folder()+"/debug"));
     keys={};keys.y=true;enabled.update(keys);for(int i=0;i<8;++i){keys={};keys.down=true;enabled.update(keys);}keys={};keys.a=true;enabled.update(keys);assert(Flow::Exists(games[0].Folder()+"/debug"));

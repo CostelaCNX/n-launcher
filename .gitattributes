@@ -15,3 +15,6 @@ third_party/nx2-flow/loader/runtime/font.bin -text
 third_party/noto-sans/NotoSans.ttf -text
 
 include/nx2link/upstream_spinlock.h text eol=lf
+
+# Preserve the reviewed USB/FatFs source formatting.
+third_party/nx2-usb/** text eol=lf whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab

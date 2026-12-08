@@ -93,6 +93,36 @@ void lfs_support(LfsSupport *o) {
     }
 }
 
+static int ro_is_stock(void) {
+    static const unsigned char stock[32] = {0x1f, 0xa1, 0x83, 0xf0, 0x96, 0xc3, 0xcb, 0xec, 0xc4, 0xc4, 0xa6, 0xd5, 0xda, 0x05, 0x6d, 0x29,
+                                            0xff, 0x26, 0x0f, 0x46, 0x57, 0xe0, 0xed, 0xb5, 0x97, 0x98, 0xf9, 0x33, 0x4b, 0xc5, 0x1b, 0x2f};
+    static int known = -1;
+    if (known >= 0) return known;
+    known = 1;
+    FILE *f = fopen("sdmc:/kaihen/bin/ro/main", "rb");
+    if (!f) return known;
+    fseek(f, 0, SEEK_END);
+    const long size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    unsigned char *d = size > 0x100 && size < (8 << 20) ? malloc((size_t)size) : NULL;
+    if (d && fread(d, 1, (size_t)size, f) == (size_t)size) {
+        unsigned char hash[32];
+        sha256CalculateHash(hash, d, (size_t)size);
+        known = !memcmp(hash, stock, sizeof hash);
+    }
+    free(d);
+    fclose(f);
+    return known;
+}
+// Cached SD-file compatibility hint; installing files alone does not change the active kaiHEN session.
+int lfs_hen_reads_usb(void) {
+    static int known = -1;
+    if (known < 0) known = hen_reads_nx2ini() && hen_has("usb image:") && !ro_is_stock();
+    return known;
+}
+
+const char* lfs_usb_image = NULL;
+
 // ---------------------------------------------------------------- nx2-flow's state: what a start moved
 // Lines of key<tab>value: the game's folder, the donor's folder in kaiHEN's, whether the donor's own mods were set aside, the
 // donor, whether saves were swapped, the saves' folder, the mods' set copied in as romfs/ (empty: none), the patches' folder copied
@@ -816,9 +846,10 @@ static int paths_in(const char *at, int image, int loose) {
     FILE *f = fopen(path, "w");
     if (!f) return 0;
     fprintf(f, "; nx2-flow: the game's files where they are (removed when it is put back)\n[romfs]\n");
-    if (image) fprintf(f, "image = %s/romfs.bin\nreplace = %d\n", G->home, G->whole ? 1 : 0);
+    if (image && lfs_usb_image) fprintf(f, "image = %s\nreplace = 1\nusb_urb = 4096\nusb_urbs = 4\n", lfs_usb_image);
+    else if (image) fprintf(f, "image = %s/romfs.bin\nreplace = %d\n", G->home, G->whole ? 1 : 0);
     snprintf(p, sizeof p, "%s/romfs.layer.bin", G->home);
-    if (image && exists(p)) fprintf(f, "layer = %s\n", p);
+    if (image && !lfs_usb_image && exists(p)) fprintf(f, "layer = %s\n", p);
     for (int k = 0; k < n; k++) fprintf(f, "dir = %s\n", dirs[k]);
     if (fclose(f)) {
         remove(path);
@@ -838,7 +869,11 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s) {
     snprintf(from, sizeof from, "%s/exefs/main", G->home), snprintf(to, sizeof to, "%s/exefs.nsp", G->home);
     const int code = exists(from) || exists(to);
     snprintf(from, sizeof from, "%s/romfs.bin", G->home), snprintf(to, sizeof to, "%s/romfs", G->home);
-    const int image = exists(from), loose = is_dir(to);
+    const int image = exists(from) || lfs_usb_image, loose = !lfs_usb_image && is_dir(to);
+    if (lfs_usb_image && !lfs_hen_reads_usb()) {
+        snprintf(move_why, sizeof move_why, "USB requires the nx2 kaiHEN USB fork (hen/main and ro/main)");
+        return -1;
+    }
     if (!code || (!image && !loose)) {
         say("the game's code or files aren't in %s (exefs/main or exefs.nsp; romfs.bin or romfs/)\n", G->home);
         snprintf(move_why, sizeof move_why, "its code or files aren't in its folder, %s (exefs/main or exefs.nsp; romfs.bin or romfs/)", G->home);
@@ -907,6 +942,11 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s) {
         if (exists(from) && remove(from)) say("romfs.whole couldn't be deleted from %s\n", G->home);
     }
     const int by_path = paths_in(at, image, loose);
+    if (lfs_usb_image && !by_path) {
+        snprintf(move_why, sizeof move_why, "USB nx2.ini could not be written: nothing launched");
+        flow_put_back();
+        return -1;
+    }
     if (by_path) s->romfs_dir = 0;  // (its romfs/ stays where it is)
     static const char *const parts[] = {"exefs", "exefs.nsp", "romfs.bin", "romfs", "romfs.whole", "romfs.layer.bin"};
     for (int k = 0; k < 6; k++) {

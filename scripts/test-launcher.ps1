@@ -32,6 +32,20 @@ try {
     if($LASTEXITCODE -ne 0){throw 'TLS socket test build failed'}
     & build/host/tls-socket-test.exe
     if($LASTEXITCODE -ne 0){throw 'TLS socket tests failed'}
+    & $Compiler -std=c++17 -O2 -static -static-libgcc -static-libstdc++ -Wall -Wextra -Werror -Iinclude src/input.cpp src/sw1_container.cpp src/usb_library.cpp tests/test_usb_library.cpp -o build/host/usb-test.exe
+    if($LASTEXITCODE -ne 0){throw 'USB test build failed'}
+    & build/host/usb-test.exe (Join-Path $env:TEMP ('n-launcher-usb-'+[guid]::NewGuid().ToString('N')))
+    if($LASTEXITCODE -ne 0){throw 'USB tests failed'}
+    & $Compiler -std=c++17 -O2 -static -static-libgcc -static-libstdc++ -Wall -Wextra -Werror -Iinclude src/input.cpp src/sw1_container.cpp tests/test_sw1_container.cpp -o build/host/sw1-container-test.exe
+    if($LASTEXITCODE -ne 0){throw 'Container extraction test build failed'}
+    & build/host/sw1-container-test.exe (Join-Path $env:TEMP ('n-launcher-extraction-'+[guid]::NewGuid().ToString('N')))
+    if($LASTEXITCODE -ne 0){throw 'Container extraction tests failed'}
+    python tools/prepare_usb.py
+    if($LASTEXITCODE -ne 0){throw 'USB source verification failed'}
+    & $cc -std=gnu11 -O2 -static -Wall -Wextra -Wno-misleading-indentation -DUSB_TEST_MKFS -Itests/usb_mock -Ibuild/usb/usb -Isrc/usb tests/test_usb_write.c build/usb/usb/fatfs/ff.c build/usb/usb/fatfs/ffunicode.c -o build/host/usb-write-test.exe
+    if($LASTEXITCODE -ne 0){throw 'USB writer test build failed'}
+    & build/host/usb-write-test.exe
+    if($LASTEXITCODE -ne 0){throw 'USB writer tests failed'}
     $taskTemp=Join-Path $env:TEMP ('n-launcher-app-core-'+[guid]::NewGuid().ToString('N'))
     & build/host/app-core-test.exe $taskTemp
     if($LASTEXITCODE -ne 0){throw 'App core tests failed'}

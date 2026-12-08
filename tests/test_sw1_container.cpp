@@ -136,6 +136,22 @@ std::vector<uint8_t> wrap_hfs0(const std::string& name, const std::vector<uint8_
     return out;
 }
 
+std::vector<uint8_t> synthetic_program_nca(const uint8_t header_key[32],const uint8_t kak0[16],bool bad_name=false) {
+    std::vector<uint8_t> exefs(512),nca(4096);
+    std::memcpy(exefs.data(),"PFS0",4);wr32(exefs.data()+4,2);wr32(exefs.data()+8,32);
+    wr64(exefs.data()+0x18,128);wr64(exefs.data()+0x28,128);wr64(exefs.data()+0x30,128);wr32(exefs.data()+0x38,5);
+    std::memcpy(exefs.data()+0x40,"main\0main.npdm",15);
+    std::memcpy(exefs.data()+0x60,"NSO0",4);std::memcpy(exefs.data()+0xe0,"META",4);
+    std::memcpy(nca.data()+0x200,"NCA3",4);wr64(nca.data()+0x210,0x0100123456780000ull);
+    wr32(nca.data()+0x240,6);wr32(nca.data()+0x244,7);wr32(nca.data()+0x250,7);wr32(nca.data()+0x254,8);
+    const uint8_t body_key[16]={1};aes128_ecb_encrypt_block(kak0,body_key,nca.data()+0x320);
+    nca[0x402]=1;nca[0x404]=1;wr64(nca.data()+0x448,512);
+    nca[0x604]=1;std::memcpy(nca.data()+0x608,"IVFC",4);wr64(nca.data()+0x698,512);
+    if(bad_name){std::memset(exefs.data()+0x40,0,32);std::memcpy(exefs.data()+0x40,"../../escape\0main.npdm",23);wr32(exefs.data()+0x38,13);}
+    std::memcpy(nca.data()+0xc00,exefs.data(),512);wr64(nca.data()+0xe00,0x50);
+    aes128_xts_encrypt(header_key,0,nca.data(),0xc00);return nca;
+}
+
 std::vector<uint8_t> wrap_xci(const std::string& nca_name, const std::vector<uint8_t>& nca) {
     auto secure = wrap_hfs0(nca_name, nca);
     auto root_hfs = wrap_hfs0("secure", secure);
@@ -257,6 +273,32 @@ int main(int argc, char** argv) {
         assert(!fs::exists(root / "parted" / "many" / "64"));
     }
 
-    std::cout << "PASS: AES-128 NIST vector, prod.keys, single/split NSP, XCI, Control NCA NACP+icon, Switch 1/2 classification, FAT32 romfs.bin parts\n";
+    // 8) Real extraction from synthetic single/split containers, with cancellation preserving the source.
+    {
+        const auto program=synthetic_program_nca(hkey,kak0);const auto package=wrap_pfs0("program.nca",program);
+        const auto source=root/"program.nsp";write_bytes(source,package.data(),package.size());
+        const auto split=root/"program-split.nsp";
+        write_bytes(split/"00",package.data(),1234);write_bytes(split/"01",package.data()+1234,package.size()-1234);
+        for(const auto& src:{source,split}) {
+            Sw1ExtractInfo info;std::string why;const auto dest=root/(src.filename().string()+"-extracted");
+            const bool ok=extract_sw1_for_layered(Input(src),keys,dest,info,{},why,nullptr,true);
+            if(!ok)std::cerr<<why<<"\n";
+            assert(ok&&info.title_id==0x0100123456780000ull);
+            assert(fs::file_size(dest/"exefs/main")==128&&fs::file_size(dest/"exefs/main.npdm")==128);
+            Input image(dest/"romfs.bin");assert(image.size()==512&&image.read(0,1)[0]==0x50);
+            Sw1ExtractInfo readback;assert(read_extracted_sw1_info(dest,readback)&&readback.title_id==info.title_id);
+        }
+        const auto unsafe_program=synthetic_program_nca(hkey,kak0,true);const auto unsafe_package=wrap_pfs0("program.nca",unsafe_program);const auto unsafe=root/"unsafe.nsp";write_bytes(unsafe,unsafe_package.data(),unsafe_package.size());
+        Sw1ExtractInfo blocked;std::string blocked_error;
+        assert(!extract_sw1_for_layered(Input(unsafe),keys,root/"unsafe-output",blocked,{},blocked_error,nullptr,true));
+        assert(!fs::exists(root/"escape")&&!fs::exists(root/"unsafe-output/info.txt"));
+        Sw1ExtractInfo canceled;std::string why;
+        bool ok=false;
+        try{ok=extract_sw1_for_layered(Input(split),keys,root/"cancel-extract",canceled,
+            [](const std::string&,double){throw std::runtime_error("synthetic cancel");},why,nullptr,true);}
+        catch(const std::runtime_error&){/* Progress may cancel before the extractor's inner try block. */}
+        assert(!ok&&!fs::exists(root/"cancel-extract/info.txt"));assert(Input(split).read(0,package.size())==package);
+    }
+    std::cout << "PASS: AES, synthetic keys, single/split NSP metadata+extraction, XCI, NACP, FAT32 parts, extraction cancellation\n";
     return 0;
 }

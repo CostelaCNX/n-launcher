@@ -23,6 +23,8 @@ typedef struct {
     char why[240];     // when not usable: why, in words
 } LfsSupport;
 void lfs_support(LfsSupport* out);
+int lfs_hen_reads_usb(void);
+extern const char* lfs_usb_image;
 
 /// A game to start.
 typedef struct {
@@ -119,3 +121,5 @@ uint64_t lfs_host_title(void);
 #ifdef __cplusplus
 }
 #endif
+
+// USB image is read by the kaiHEN fork, never moved to SD. NULL for SD games.
