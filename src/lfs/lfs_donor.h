@@ -527,6 +527,12 @@ static int nacp_save_sizes(u64 id, u64 *size, u64 *journal) {
     *size = ctl->nacp.user_account_save_data_size, *journal = ctl->nacp.user_account_save_data_journal_size;
     return 1;
 }
+// Whether a title's control data has its program end its startup logo itself (LogoHandling Manual: the system shows the logo
+// until the program says it runs): 1; 0 when the system ends it (Auto); -1 when it can't be read.
+static int nacp_logo_manual(u64 id) {
+    if (!control_of(id, NsApplicationControlSource_CacheOnly) && !control_of(id, NsApplicationControlSource_Storage)) return -1;
+    return ctl->nacp.logo_handling == 1;
+}
 // A title's save as it is now: the smallest of its users' (read from each save's own data: one may have been enlarged); a title
 // with no save yet, as its control data asks (the system makes a new one so).
 static int save_sizes(u64 id, u64 *size, u64 *journal) {

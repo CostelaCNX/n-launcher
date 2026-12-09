@@ -547,8 +547,11 @@ static const char *standin_allowed(const char *allowed, const char *game, char *
 // title: the game's own id, told to the module with the folder: a save asked by another program's id isn't served from it.
 // log: a file on the card (or NULL) the module writes the game's failed requests and its save/storage requests to (N Launcher's
 // build of the module; one without the place for it logs nothing).
+// logo: the title's control data has its program end the startup logo itself (LogoHandling Manual): the module ends it for a
+// game that doesn't call nn::oe::FinishStartupLogo, else the logo stays over the game (N Launcher's build of the module).
 // Returns 0 when the module wasn't put in, 1 when it was, 2 when it was and it serves the saves from the card.
-static int standin_in(const char *at, const char *nso, const char *allowed, const char *saves, u64 title, const char *log) {
+static int standin_in(const char *at, const char *nso, const char *allowed, const char *saves, u64 title, const char *log,
+                      int logo) {
     static u8 m[0x10000];
     FILE *f = fopen(nso, "rb");
     if (!f) {
@@ -590,6 +593,16 @@ static int standin_in(const char *at, const char *nso, const char *allowed, cons
         break;
     }
     if (log && !logs) say("the service stand-in on the card has no place for a log (not N Launcher's build): nothing is logged\n");
+    // (the startup logo, after its own mark: a u32 mode, 1 when the title's program ends the logo itself)
+    static const char logo_magic[16] = "NX2STANDIN-LGO1";
+    int logo_set = 0;
+    for (size_t k = 0; k + 16 + 8 <= size; k++) {
+        if (memcmp(m + k, logo_magic, 16)) continue;
+        const u32 mode = logo ? 1 : 0;
+        memcpy(m + k + 16, &mode, 4), logo_set = 1;
+        break;
+    }
+    if (logo && !logo_set) say("the service stand-in on the card can't end the title's startup logo (not N Launcher's build)\n");
     u32 count = 0;
     memset(list + 8, 0, 192 * 8);
     for (const char *c = allowed ? allowed : ""; *c && count < 192;) {

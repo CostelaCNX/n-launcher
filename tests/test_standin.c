@@ -26,11 +26,19 @@ u32 standinTrampolines[64 * 4];
 // ---- the SDK's SM client ----
 Result nnSmInitialize(void) { return 0; }
 void nnSmFinalize(void) {}
+static char sm_asked[8][16];  // the services asked of SM, in order
+static int sm_count;
+static Result sm_applet_rc;  // what SM answers for appletOE (0x615, out of sessions: the SDK has it; 0: given)
 Result nnSmGetServiceHandle(Handle* out, const char* name, size_t length) {
-    (void)name, (void)length;
-    *out = 0x2001;  // ldr:ro
+    if (sm_count < 8) snprintf(sm_asked[sm_count++], sizeof sm_asked[0], "%.*s", (int)length, name);
+    if (length == 8 && !memcmp(name, "appletOE", 8) && sm_applet_rc) return sm_applet_rc;
+    *out = 0x2001;  // ldr:ro (and appletOE when given)
     return 0;
 }
+// ---- the SDK's nn::oe ----
+static int logo_finished;  // how many times FinishStartupLogo was called
+void nnOeFinishStartupLogo(void) __asm__("_ZN2nn2oe17FinishStartupLogoEv");
+void nnOeFinishStartupLogo(void) { logo_finished++; }
 
 // ---- the thread's message buffer ----
 static u8 tls_buf[0x100] __attribute__((aligned(16)));
@@ -95,9 +103,34 @@ Result svcWaitSynchronization(s32* index, const Handle* handles, s32 count, u64 
     *index = 0;
     return 0;
 }
+// The process's memory as the test lays it out: some regions; between them, free memory up to 2^40 (none: queries fail).
+static struct {
+    u64 addr, size;
+    u32 type, perm;
+} regions[4];
+static int region_count;
+static u64 sdk_region;   // the region svcQueryMemory gives for the SDK's SM client (0: none)
+static u64 self_region;  // the region it gives for the module's own code (0: none)
 Result svcQueryMemory(MemoryInfo* info, u32* page, u64 addr) {
-    (void)info, (void)page, (void)addr;
-    return 0xE401;
+    (void)page;
+    if (!region_count) return 0xE401;
+    memset(info, 0, sizeof *info);
+    if (addr == (u64)(uintptr_t)nnSmGetServiceHandle && sdk_region) addr = sdk_region;
+    if (addr == (u64)(uintptr_t)gameEndsLogo && self_region) addr = self_region;
+    u64 next = 1ull << 40;
+    for (int k = 0; k < region_count; k++) {
+        if (addr >= regions[k].addr && addr < regions[k].addr + regions[k].size) {
+            info->addr = regions[k].addr, info->size = regions[k].size, info->type = regions[k].type, info->perm = regions[k].perm;
+            return 0;
+        }
+        if (regions[k].addr > addr && regions[k].addr < next) next = regions[k].addr;
+    }
+    if (addr >= 1ull << 40) return 0xE401;
+    u64 start = 0;
+    for (int k = 0; k < region_count; k++)
+        if (regions[k].addr + regions[k].size <= addr && regions[k].addr + regions[k].size > start) start = regions[k].addr + regions[k].size;
+    info->addr = start, info->size = next - start;
+    return 0;
 }
 void svcSleepThread(s64 ns) { (void)ns; }
 void svcExitProcess(void) {
@@ -185,6 +218,7 @@ static void reset(void) {
     standinAllowed.count = 0;
     sent_count = call_count = closed = 0;
     answer_result = 0, answer_tipc = 0, answer_handle = 0;
+    standinLogo.mode = 0, region_count = 0, sdk_region = 0, self_region = 0, sm_count = 0, sm_applet_rc = 0x615, logo_finished = 0;
 }
 /// The module set up as N Launcher sets it up for a game with its saves on the card, and started.
 static void startServing(void) {
@@ -508,6 +542,98 @@ static void testLogHidesUsers(void) {
     CHECK(!loggedAnywhere("0807060504030201f100000000000000"));
 }
 
+// ---- the startup logo ----
+static u8 fake_game[0x1000] __attribute__((aligned(0x1000)));
+static u8 fake_sdk[0x1000] __attribute__((aligned(0x1000)));
+static u8 fake_self[0x1000] __attribute__((aligned(0x1000)));
+/// A module as rtld has it in memory: its MOD0 (offset at its second word), a dynamic section naming its string table.
+static void fakeModule(u8* m, const char* names, size_t size, const char* magic) {
+    memset(m, 0, 0x1000);
+    put32(m + 4, 0x10);
+    memcpy(m + 0x10, magic, 4);
+    put32(m + 0x14, 0x100 - 0x10);
+    const u64 dyn[] = {5, 0x400, 10, size, 0, 0};  // DT_STRTAB, DT_STRSZ, DT_NULL
+    memcpy(m + 0x100, dyn, sizeof dyn);
+    memcpy(m + 0x400, names, size);
+}
+static void layOut(const char* names, size_t size, u32 type, u32 perm) {
+    fakeModule(fake_game, names, size, "MOD0");
+    regions[0].addr = (u64)(uintptr_t)fake_game, regions[0].size = sizeof fake_game;
+    regions[0].type = type, regions[0].perm = perm;
+    region_count = 1;
+}
+static int ended(void) {  // appletOE asked (taken: the SDK's applet is up), then the SDK's FinishStartupLogo called once
+    return sm_count == 1 && !strcmp(sm_asked[0], "appletOE") && logo_finished == 1;
+}
+static void testStartupLogo(void) {
+    static const char with[] = "\0nnMain\0_ZN2nn2oe17FinishStartupLogoEv\0", without[] = "\0nnMain\0_ZN2nn2oe10InitializeEv\0",
+                      longer[] = "\0_ZN2nn2oe17FinishStartupLogoEvX\0";
+    reset();  // the title's program doesn't end its logo: nothing done
+    layOut(without, sizeof without, 3, Perm_Rx);
+    logoEnd();
+    CHECK(sm_count == 0 && logo_finished == 0);
+    reset();  // it does, and so does the game: left to the game
+    standinLogo.mode = 1;
+    layOut(with, sizeof with, 3, Perm_Rx);
+    logoEnd();
+    CHECK(sm_count == 0 && logo_finished == 0);
+    reset();  // the game doesn't: ended for it
+    standinLogo.mode = 1;
+    layOut(without, sizeof without, 3, Perm_Rx);
+    logoEnd();
+    CHECK(ended() && call_count == 0);
+    reset();  // a longer name isn't the function's
+    standinLogo.mode = 1;
+    layOut(longer, sizeof longer, 3, Perm_Rx);
+    logoEnd();
+    CHECK(ended());
+    reset();  // the SDK has the function; the game doesn't call it
+    standinLogo.mode = 1;
+    layOut(without, sizeof without, 3, Perm_Rx);
+    fakeModule(fake_sdk, with, sizeof with, "MOD0");
+    regions[1].addr = sdk_region = (u64)(uintptr_t)fake_sdk, regions[1].size = sizeof fake_sdk, regions[1].type = 3, regions[1].perm = Perm_Rx;
+    region_count = 2;
+    logoEnd();
+    CHECK(ended());
+    reset();  // the stand-in itself imports the function (to call it): not the game's
+    standinLogo.mode = 1;
+    layOut(without, sizeof without, 3, Perm_Rx);
+    fakeModule(fake_self, with, sizeof with, "MOD0");
+    regions[1].addr = self_region = (u64)(uintptr_t)fake_self, regions[1].size = sizeof fake_self, regions[1].type = 3, regions[1].perm = Perm_Rx;
+    region_count = 2;
+    logoEnd();
+    CHECK(ended());
+    reset();  // the name in memory that isn't a module's code, or in a module without MOD0: not the game's
+    standinLogo.mode = 1;
+    layOut(with, sizeof with, 4, Perm_Rw);
+    logoEnd();
+    CHECK(ended());
+    reset();
+    standinLogo.mode = 1;
+    layOut(with, sizeof with, 3, Perm_Rx);
+    memcpy(fake_game + 0x10, "MODX", 4);
+    logoEnd();
+    CHECK(ended());
+    reset();  // appletOE given: the SDK's applet isn't up, FinishStartupLogo would find none: left
+    standinLogo.mode = 1, sm_applet_rc = 0;
+    layOut(without, sizeof without, 3, Perm_Rx);
+    logoEnd();
+    CHECK(sm_count == 1 && logo_finished == 0);
+    reset();  // another refusal: left too
+    standinLogo.mode = 1, sm_applet_rc = 0x1015;
+    layOut(without, sizeof without, 3, Perm_Rx);
+    logoEnd();
+    CHECK(sm_count == 1 && logo_finished == 0);
+    reset();  // with the log: what was done is in it
+    setString(standinLog.path, sizeof standinLog.path, "/switch/n-launcher/0100aaaa00bb6000/standin-log.txt");
+    savesOpen();
+    call_count = 0, sm_count = 0;
+    standinLogo.mode = 1;
+    layOut(without, sizeof without, 3, Perm_Rx);
+    logoEnd();
+    CHECK(ended() && logged("startup logo: the title's program ends it, the game doesn't: ended for it"));
+}
+
 static void* runAll(void* unused) {
     (void)unused;
     testSavesOff();
@@ -523,6 +649,7 @@ static void* runAll(void* unused) {
     testStandIn();
     testLog();
     testLogHidesUsers();
+    testStartupLogo();
     return NULL;
 }
 

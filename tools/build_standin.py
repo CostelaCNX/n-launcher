@@ -27,7 +27,7 @@ def build(sdk,support=''):
     nso=out/'subsdk'
     run([sys.executable,SRC/'nso_plain.py',out/'subsdk.lz4',nso])
     data=nso.read_bytes()
-    for magic in (b'NX2STANDIN-SAC1',b'NX2STANDIN-SAV1',b'NX2STANDIN-LOG1'):
+    for magic in (b'NX2STANDIN-SAC1',b'NX2STANDIN-SAV1',b'NX2STANDIN-LOG1',b'NX2STANDIN-LGO1'):
         if magic not in data:raise RuntimeError(f'stand-in module lacks its {magic.decode()} block: N Launcher could not configure it')
     return nso
 

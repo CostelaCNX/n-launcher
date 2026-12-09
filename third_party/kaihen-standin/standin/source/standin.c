@@ -39,6 +39,8 @@ extern void nnSmFinalize(void) __asm__("_ZN2nn2sm8FinalizeEv")
     __attribute__((weak));
 extern Result nnSmGetServiceHandle(Handle* out, const char* name, size_t length)
     __asm__("_ZN2nn2sm16GetServiceHandleEPNS_3svc6HandleEPKcm") __attribute__((weak));
+// (N Launcher addition) The SDK's nn::oe::FinishStartupLogo: IApplicationFunctions NotifyRunning on the SDK's own applet session.
+extern void nnOeFinishStartupLogo(void) __asm__("_ZN2nn2oe17FinishStartupLogoEv") __attribute__((weak));
 
 // hooks.s
 extern void standinEntry16(void);
@@ -1096,17 +1098,21 @@ static u32 branch(u64 from, u64 to, int link) {
     return (link ? 0x94000000u : 0x14000000u) | ((u32)((s64)(to - from) >> 2) & 0x3FFFFFFu);
 }
 
-static Result openRo(Service* ro) {
+/// A session of a service, through the SDK's SM client (a game's module has no SM session of its own).
+static Result smOpen(Service* out, const char* name, size_t length) {
     if (!nnSmInitialize || !nnSmFinalize || !nnSmGetServiceHandle)
         return MAKERESULT(Module_Libnx, LibnxError_NotFound);
     Result rc = nnSmInitialize();
     if (R_FAILED(rc)) return rc;
-    static const char Name[] = "ldr:ro";
     Handle session = INVALID_HANDLE;
-    rc = nnSmGetServiceHandle(&session, Name, sizeof(Name) - 1);
+    rc = nnSmGetServiceHandle(&session, name, length);
     nnSmFinalize();
-    if (R_SUCCEEDED(rc)) serviceCreate(ro, session);
+    if (R_SUCCEEDED(rc)) serviceCreate(out, session);
     return rc;
+}
+static Result openRo(Service* ro) {
+    static const char Name[] = "ldr:ro";
+    return smOpen(ro, Name, sizeof(Name) - 1);
 }
 
 static struct {
@@ -1231,6 +1237,110 @@ static Handle sdOpen(void) {
     rc = serviceDispatch(&root, 18, .out_num_objects = 1, .out_objects = &sd);  // OpenSdCardFileSystem
     serviceClose(&root);
     return R_SUCCEEDED(rc) ? sd.session : INVALID_HANDLE;
+}
+
+// ---- the startup logo (N Launcher addition) ---------------------------------
+// The system shows a title's startup logo until the program says it runs (IApplicationFunctions NotifyRunning) when the
+// title's control data says its program ends the logo itself (LogoHandling Manual), and takes it away by itself otherwise
+// (Auto). A game run in a title's place has the title's control data: a game whose own is Auto, run in place of a Manual
+// title, never says it (its SDK's nn::oe::FinishStartupLogo, which sends it, is called only by a game that handles the logo
+// itself), and the logo stays over it. With standinLogo.mode written 1 by the tool that installs the module (the title's
+// control data is Manual), the module calls FinishStartupLogo for the game when none of the game's modules calls it, before
+// the game's main (the game then shows black, not the logo, until it draws). The SDK's applet session is the only one: the
+// applet manager gives a program one appletOE session (a second is "out of sessions", 0x615), and the SDK opens it before the
+// module starts. That refusal is what tells the SDK's applet is up; when appletOE can still be opened, the SDK hasn't opened
+// its own yet, FinishStartupLogo would find no applet, and the logo is left (the session is given back at once).
+__attribute__((used, visibility("hidden"))) volatile struct {
+    char magic[16];
+    u32 mode;  // 0: left to the game and the system; 1: the title's program ends its logo itself
+    u32 reserved;
+} standinLogo = {"NX2STANDIN-LGO1", 0, 0};
+
+enum { MemTypeCodeStatic = 3 };
+/// Whether [at, at + size) is mapped and readable.
+static int readable(u64 at, u64 size) {
+    MemoryInfo info = {0};
+    u32 page = 0;
+    return R_SUCCEEDED(svcQueryMemory(&info, &page, at)) && (info.perm & Perm_R) && at >= info.addr &&
+           at + size >= at && at + size <= info.addr + info.size;
+}
+/// Whether the module whose code starts at `base` names `name` among its dynamic symbols' names: its MOD0 (at the offset
+/// its second word gives), its dynamic section, and that section's string table, each checked to be mapped first.
+static int moduleNames(u64 base, const char* name, u32 length) {
+    if (!readable(base, 8)) return 0;
+    const u64 mod0 = base + rd32((const volatile u8*)(uintptr_t)(base + 4));
+    if (!readable(mod0, 8) || rd32((const volatile u8*)(uintptr_t)mod0) != 0x30444F4D) return 0;  // "MOD0"
+    const u64 dynamic = mod0 + (u64)(s64)(s32)rd32((const volatile u8*)(uintptr_t)(mod0 + 4));
+    u64 strtab = 0, strsz = 0;
+    for (u32 k = 0; k < 256 && readable(dynamic + 16 * k, 16); k++) {
+        const u64 tag = rd64((const u8*)(uintptr_t)(dynamic + 16 * k)), value = rd64((const u8*)(uintptr_t)(dynamic + 16 * k + 8));
+        if (tag == 0) break;
+        if (tag == 5) strtab = base + value;  // DT_STRTAB (module-relative, as rtld reads it)
+        if (tag == 10) strsz = value;         // DT_STRSZ
+    }
+    if (!strtab || strsz < length + 2 || strsz > (64u << 20) || !readable(strtab, strsz)) return 0;
+    const char* s = (const char*)(uintptr_t)strtab;
+    for (u64 at = 1; at + length < strsz; at++) {  // (a whole name: a zero before and after it)
+        if (s[at - 1] || s[at + length]) continue;
+        u32 k = 0;
+        while (k < length && s[at + k] == name[k]) k++;
+        if (k == length) return 1;
+    }
+    return 0;
+}
+/// Whether a module of the game calls nn::oe::FinishStartupLogo: neither the SDK's (which has the function) nor this one
+/// (which imports it, to call it for the game).
+static int gameEndsLogo(void) {
+    static const char name[] = "_ZN2nn2oe17FinishStartupLogoEv";
+    MemoryInfo info = {0};
+    u32 page = 0;
+    u64 sdk = 0, self = 0;
+    if (nnSmGetServiceHandle && R_SUCCEEDED(svcQueryMemory(&info, &page, (u64)(uintptr_t)nnSmGetServiceHandle))) sdk = info.addr;
+    if (R_SUCCEEDED(svcQueryMemory(&info, &page, (u64)(uintptr_t)gameEndsLogo))) self = info.addr;
+    u64 at = 0;
+    for (u32 regions = 0; regions < 4096; regions++) {
+        if (R_FAILED(svcQueryMemory(&info, &page, at))) break;
+        if (info.type == MemTypeCodeStatic && info.perm == Perm_Rx && info.addr != sdk && info.addr != self &&
+            moduleNames(info.addr, name, sizeof name - 1))
+            return 1;
+        const u64 next = info.addr + info.size;
+        if (next <= at) break;
+        at = next;
+    }
+    return 0;
+}
+static void logLineHex(const char* text, u32 value) {
+    if (!log_on) return;
+    logTake();
+    u32 at = logPut(0, text);
+    at = logHex(at, value, 8);
+    log_text[at++] = '\n';
+    logWrite(at);
+    logGive();
+}
+/// The logo ended for the game when the title's program ends it (standinLogo.mode 1) and the game doesn't: the SDK's
+/// FinishStartupLogo, once the SDK's applet is up (appletOE taken).
+#define SM_OUT_OF_SESSIONS 0x615u
+static void logoEnd(void) {
+    if (standinLogo.mode != 1) return;
+    if (gameEndsLogo()) {
+        logLine("startup logo: the game ends it itself (FinishStartupLogo): left to it");
+        return;
+    }
+    if (!nnOeFinishStartupLogo) {
+        logLine("startup logo: the game's SDK has no FinishStartupLogo: left");
+        return;
+    }
+    static const char name[] = "appletOE";
+    Service oe = {0};
+    const Result rc = smOpen(&oe, name, sizeof name - 1);
+    if (rc != SM_OUT_OF_SESSIONS) {
+        if (R_SUCCEEDED(rc)) serviceClose(&oe);
+        logLineHex("startup logo: the SDK's applet isn't up yet (appletOE: ", rc);
+        return;
+    }
+    nnOeFinishStartupLogo();
+    logLine("startup logo: the title's program ends it, the game doesn't: ended for it (the SDK's FinishStartupLogo)");
 }
 
 /// The SD card opened, when the installing tool set the saves' folder (they are then served from it) or the log's file.
@@ -1519,6 +1629,7 @@ __attribute__((visibility("hidden"))) void standinInit(void) {
         logLine(save_temp[0] ? "temporary storage: served from the card (lfs-temporary, emptied at this start)" : "temporary storage: not served");
         logLine(save_cache[0] ? "cache storage: served from the card (lfs-cache/<index>); CreateCacheStorage answered here" : "cache storage: not served");
     }
+    logoEnd();
 #ifdef STANDIN_SDPROBE
     sdProbe();
 #endif
