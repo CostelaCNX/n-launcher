@@ -1,2 +1,2 @@
 #pragma once
-#define NX2LINK_VERSION "0.0.43"
+#define NX2LINK_VERSION "0.0.44"
