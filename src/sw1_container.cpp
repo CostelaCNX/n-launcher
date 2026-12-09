@@ -1096,33 +1096,73 @@ struct CompressionLayer {
     }
 
     // The RomFS, [0, virtual_size), into out; `advanced` is told each part's size once written.
-    bool write(const LevelReader& read_level, PartedFile& out, std::vector<uint8_t>& buf,
+    // Buffers reads (4 MiB read-ahead window) and coalesces writes into `buf` (4 MiB) so games
+    // with hundreds of thousands of 16–64 KiB LZ4 blocks extract at full SD speed instead of ~4 MB/s.
+    bool write(const LevelReader& read_level, uint64_t level_size, PartedFile& out, std::vector<uint8_t>& buf,
                const std::function<void(uint64_t)>& advanced, std::string& error) const {
-        std::vector<uint8_t> packed, unpacked;
+        const size_t out_cap = std::max<size_t>(buf.size(), 4u << 20);
+        if (buf.size() < out_cap) buf.resize(out_cap);
+        size_t out_used = 0;
+        const auto flush_out = [&]() -> bool {
+            if (out_used == 0) return true;
+            if (!out.write(buf.data(), out_used)) { error = "Falha ao gravar romfs.bin (cartão cheio?)"; return false; }
+            advanced(out_used);
+            out_used = 0;
+            return true;
+        };
+
+        const size_t in_cap = static_cast<size_t>(std::min<uint64_t>(4u << 20, std::max<uint64_t>(level_size, 1u)));
+        std::vector<uint8_t> in_buf(in_cap);
+        uint64_t in_pos = 0, in_len = 0;
+        const auto read_buffered = [&](uint64_t pos, uint8_t* dst, size_t n) -> bool {
+            while (n > 0) {
+                if (in_len > 0 && pos >= in_pos && pos < in_pos + in_len) {
+                    const size_t avail = static_cast<size_t>(std::min<uint64_t>(n, (in_pos + in_len) - pos));
+                    std::memcpy(dst, in_buf.data() + (pos - in_pos), avail);
+                    pos += avail;
+                    dst += avail;
+                    n -= avail;
+                } else if (n >= in_buf.size()) {
+                    return read_level(pos, dst, n);
+                } else {
+                    size_t fill = static_cast<size_t>(std::min<uint64_t>(in_buf.size(), pos < level_size ? level_size - pos : n));
+                    if (fill < n) fill = n;
+                    if (!read_level(pos, in_buf.data(), fill)) return false;
+                    in_pos = pos;
+                    in_len = fill;
+                }
+            }
+            return true;
+        };
+
+        std::vector<uint8_t> packed;
         for (size_t k = 0; k < blocks.size(); ++k) {
             const Block& b = blocks[k];
             const uint64_t length = (k + 1 < blocks.size() ? blocks[k + 1].virt : virtual_size) - b.virt;
             if (b.type == 3) {
-                packed.resize(b.size), unpacked.resize(static_cast<size_t>(length));
-                if (!read_level(b.phys, packed.data(), packed.size())) { error = "Falha ao ler bloco comprimido da RomFS"; return false; }
-                if (nx2_lz4_decompress_safe(packed.data(), packed.size(), unpacked.data(), unpacked.size()) != 0) {
+                packed.resize(b.size);
+                if (!read_buffered(b.phys, packed.data(), packed.size())) { error = "Falha ao ler bloco comprimido da RomFS"; return false; }
+                if (out_used + length > out_cap) {
+                    if (!flush_out()) return false;
+                }
+                if (nx2_lz4_decompress_safe(packed.data(), packed.size(), buf.data() + out_used, static_cast<size_t>(length)) != 0) {
                     error = "Bloco LZ4 da RomFS corrompido";
                     return false;
                 }
-                if (!out.write(unpacked.data(), unpacked.size())) { error = "Falha ao gravar romfs.bin (cartão cheio?)"; return false; }
-                advanced(length);
+                out_used += static_cast<size_t>(length);
+                if (out_used == out_cap && !flush_out()) return false;
                 continue;
             }
             for (uint64_t done = 0; done < length;) {
-                const size_t take = static_cast<size_t>(std::min<uint64_t>(buf.size(), length - done));
-                if (b.type == 1) std::memset(buf.data(), 0, take);
-                else if (!read_level(b.phys + done, buf.data(), take)) { error = "Falha ao ler a RomFS"; return false; }
-                if (!out.write(buf.data(), take)) { error = "Falha ao gravar romfs.bin (cartão cheio?)"; return false; }
+                if (out_used == out_cap && !flush_out()) return false;
+                const size_t take = static_cast<size_t>(std::min<uint64_t>(out_cap - out_used, length - done));
+                if (b.type == 1) std::memset(buf.data() + out_used, 0, take);
+                else if (!read_buffered(b.phys + done, buf.data() + out_used, take)) { error = "Falha ao ler a RomFS"; return false; }
+                out_used += take;
                 done += take;
-                advanced(take);
             }
         }
-        return true;
+        return flush_out();
     }
 };
 
@@ -1152,7 +1192,7 @@ bool write_romfs_level(const CompressionLayer::LevelReader& read_level, uint64_t
         }
     };
     bool ok = true;
-    if (compressed) ok = layer.write(read_level, out, buf, advanced, error);
+    if (compressed) ok = layer.write(read_level, size, out, buf, advanced, error);
     else
         for (uint64_t pos = 0; ok && pos < size;) {
             const size_t take = static_cast<size_t>(std::min<uint64_t>(buf.size(), size - pos));
