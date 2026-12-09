@@ -120,6 +120,17 @@ static int module_load(unsigned k, const char *name, u64 file, const char *patch
         memcpy(img + 0x019EB098u, &p0, 4);
         memcpy(img + 0x01AF1AFCu, &p1, 4);
         nx2_log("[patch] Hyrule Warriors: Age of Imprisonment (%s): built-in -512 MiB NVN pool fix applied (4655->4143 / 5050->4538 MiB)\\n", bid_hex);
+    }
+    // Built-in graphics init fix for ELDEN RING Tarnished Edition v1.0.1 (v131072)
+    // (0400f5802371e000, build ID AE47A0F46AFA8322153BC8541855A9083CE9AADB, Issue #35).
+    // Runs after user exefs_patches/mods and checks the original instruction so any
+    // user-provided IPS32 override is respected automatically.
+    if (!strcmp(name, "main") && !strcmp(bid_hex, "AE47A0F46AFA8322153BC8541855A9083CE9AADB") &&
+        0x02EF5E90u + 4u <= image_size &&
+        r32(img + 0x02EF5E90u) == 0xB94092C8u) {
+        const u32 p0 = 0x52A08008u;  // movz w8, #0x0400, lsl #16 (64 MiB; replaces ldr w8, [x22, #0x90])
+        memcpy(img + 0x02EF5E90u, &p0, 4);
+        nx2_log("[patch] ELDEN RING Tarnished Edition (%s): built-in graphics init fix applied (0x02EF5E90 -> 64 MiB)\\n", bid_hex);
     }''')
     patch('game.c',
           '''    char patches_dir[96] = "";
