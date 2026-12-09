@@ -5,7 +5,7 @@ Validation results apply to the specific titles, host/donor titles, and versions
 ## Switch 2 (NUP — Generic Loader)
 
 > [!NOTE]
-> Community-validated with **Mario Kart World** as host title: *Pokopia*, *The Legend of Zelda: Ocarina of Time*, *Donkey Kong Bananza*, *Fast Fusion*, *Super Mario Bros. Wonder*, *Kirby Air Riders*, *Star Fox*, *Mario Tennis Fever*, *Kirby and the Forgotten Land SW2*, *Stellar Blade*, and *Cyberpunk 2077: Ultimate Edition* (LZ4B).
+> Community-validated with **Mario Kart World** as host title: *Pokopia*, *The Legend of Zelda: Ocarina of Time*, *Donkey Kong Bananza*, *Fast Fusion*, *Super Mario Bros. Wonder*, *Kirby Air Riders*, *Star Fox*, *Mario Tennis Fever*, *Kirby and the Forgotten Land SW2*, *Yoshi and the Mysterious Book*, *Stellar Blade*, and *Cyberpunk 2077: Ultimate Edition* (LZ4B).
 
 | Title | Format | Status | Version | Notes |
 |---|---|---|---|---|
@@ -26,7 +26,7 @@ Validation results apply to the specific titles, host/donor titles, and versions
 | **Drag x Drive** | NUP | Working | 0.0.34 | Validated on console over *Split Fiction*; set **Y → Per-game memory → Game memory** to **`8192 MB`** (Automatic reports `8992 MB`, which exceeds the `8874 MB` free heap and causes `SetHeapSize` to fail with `0x10801`). |
 | **PRAGMATA** | NUP | Working | 0.0.35 | Validated on console over *Split Fiction* (also community-reported working over *Final Fantasy VII Remake*; thanks to `Phillyrider807`). |
 | **Resident Evil 4 (`BioHazard RE:4`)** | Split NUP | Working | 0.0.36 | Validated on console over *Split Fiction* after raising the NSO/program preparation segment limit from `256 MiB` to `1024 MiB`. |
-| **Yoshi and the Mysterious Book** | NUP | Working | 0.0.40 | Community-reported working and playable over *Denshattack! Demo* (host-dependent: over *Split Fiction* it boots with audio but renders a solid red screen in gameplay). |
+| **Yoshi and the Mysterious Book** | NUP | Working | 0.0.40 | Community-reported working and playable into gameplay (no red screen) over *Denshattack! Demo* and *Mario Kart World* (thanks to `hanlong`); host-dependent: over *Split Fiction* it boots with audio but renders a solid red screen in gameplay. |
 | **Kirby and the Forgotten Land (Nintendo Switch 2 Edition + Star-Crossed World)** | NUP | Working | 0.0.37 | Community-reported working over *Mario Kart World* (`04004d300c5ae001`, reported memory `8960 MB` — automated in `0.0.37`; thanks to `@chinchila`, #17). |
 | **Mario Kart World** | NUP | Working | 0.0.41 | Community-reported working at 60 FPS (v1.9.0, Automatic memory, thanks to `Phillyrider807` & `ExpertPiano2503`) over **Final Fantasy VII Rebirth** (`256 MB` Remote Memory / `80 MB` System Resource) and **The Legend of Zelda: Ocarina of Time**; requires a host title with at least **192 MB Remote Memory** and **64 MB System Resource** (crashes on lower-resource hosts like *FF7 Remake* or 48–64 MB hosts). |
 | **Hyrule Warriors: Age of Imprisonment** | Split NUP | Working | 0.0.38 | Validated on console into gameplay over *Split Fiction* (`04003f40232de000`, `v196608`, Automatic memory) with the built-in `-512 MiB` NVN graphics pool reduction (`4655 → 4143 MiB` / `5050 → 4538 MiB`, based on `Kupie`'s startup pool analysis in `nx2-flow #46`). |
