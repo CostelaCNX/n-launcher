@@ -981,7 +981,7 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s) {
                 : logo == 0 ? "startup logo: the system ends the title's (its control data: Auto)\n"
                             : "startup logo: the title's control data couldn't be read: left to the game\n");
             saves_on_card = standin_in(at, STANDIN_NSO, title_services(donor), sv, G->title, exists(log_flag) ? log_file : NULL,
-                                       logo == 1) == 2;
+                                       logo == 1, G->aoc, G->aoc_off) == 2;
             if (sv && !saves_on_card) say("saves: the module on the card can't serve them (an earlier one?): swapped with the title's instead\n");
         }
         else say(G->kind == 4 ? "the service stand-in isn't put in a 32-bit game (it is 64-bit code): a service the title doesn't allow is refused\n"

@@ -97,6 +97,25 @@ private:
 // 0 when a file of size bytes can be made at path; else the part size to store it as a folder of parts (a FAT32 card).
 uint64_t parted_size_for(const std::filesystem::path& path, uint64_t size);
 
+// Extracts one add-on content (DLC) of a Switch 1 game from its single or split NSP (or XCI): the RomFS of its data NCA, as
+// a folder of parts aoc_dir/<index, 4 hex digits>/00, 01, ... of at most part_size bytes (FAT32 keeps no file of 4 GiB), read
+// by the service stand-in module (standin.c, standinAoc), and a marker aoc_dir/<index>/.ok naming the NCA, written last.
+// app_id: the game's own; a DLC of another game is refused. index: the DLC's (its id's last digits). Already extracted from
+// the same NCA: nothing is written. Its data NCA as NCZ (an NSZ) or patched (BKTR) is refused with `error`.
+bool extract_aoc_for_layered(const Input& input, const KeySet& keys, const std::filesystem::path& aoc_dir, uint64_t app_id,
+                             uint32_t& index, const Sw1Progress& progress, std::string& error,
+                             uint64_t part_size = PartedFile::kFat32PartSize);
+// A DLC package of the game app_id, without extracting it: its index, its data NCA's name (the .ok marker's) and its version
+// (its content meta's, 0 when not read). Several packages of one DLC: the newest is the one to extract.
+struct AocIdentity {
+    uint32_t index{};
+    std::string nca;
+    uint32_t version{};
+};
+bool read_aoc_identity(const Input& input, const KeySet& keys, uint64_t app_id, AocIdentity& out, std::string& error);
+// The application a Switch 1 DLC id belongs to: (id & ~0xFFF) - 0x1000.
+inline uint64_t aoc_application_of(uint64_t aoc_id) { return (aoc_id & ~0xFFFull) - 0x1000; }
+
 // Reads an already-extracted game folder (info.txt + main.npdm fallback for NPDM requirements).
 bool read_extracted_sw1_info(const std::filesystem::path& game_dir, Sw1ExtractInfo& info);
 // Human-readable one-line summary of donor requirements for the Donor Picker UI.

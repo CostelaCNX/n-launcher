@@ -37,7 +37,7 @@ def prepare():
     s=s.replace('    return true;\n}\n\n} // namespace Nup','    return true;\n    } catch (const std::exception& e) { error=e.what(); return false; }\n}\n\n} // namespace Nup')
     (out/n).write_text(s,encoding='utf-8',newline='\n')
     n='menu/source/library.h'
-    for before,after in [('"nx2-flow"','"N Launcher"'),('"/nx2-flow"','"/switch/n-launcher"'),('"/nx2-flow/games"','"/switch/n-launcher/input"'),('"/nx2-flow/covers"','"/switch/n-launcher/covers"'),('"/nx2-flow/cache"','"/switch/n-launcher/cache"'),('"/nx2-flow/menu.cfg"','"/switch/n-launcher/menu.cfg"'),('"/switch/nx2-flow/nx2-flow.nro"','"/switch/n-launcher/n-launcher.nro"'),('"/switch/nx2-flow/nx2-game.nro"','"/switch/n-launcher/.runtime/n-launcher-game.nro"'),('std::uint64_t size{};','std::uint64_t size{};\n    std::size_t parts{};\n    std::string format{"nup"};\n    bool is_switch1{};\n    std::string update_path;\n    std::string update_version;')]: patch(n,before,after)
+    for before,after in [('"nx2-flow"','"N Launcher"'),('"/nx2-flow"','"/switch/n-launcher"'),('"/nx2-flow/games"','"/switch/n-launcher/input"'),('"/nx2-flow/covers"','"/switch/n-launcher/covers"'),('"/nx2-flow/cache"','"/switch/n-launcher/cache"'),('"/nx2-flow/menu.cfg"','"/switch/n-launcher/menu.cfg"'),('"/switch/nx2-flow/nx2-flow.nro"','"/switch/n-launcher/n-launcher.nro"'),('"/switch/nx2-flow/nx2-game.nro"','"/switch/n-launcher/.runtime/n-launcher-game.nro"'),('std::uint64_t size{};','std::uint64_t size{};\n    std::size_t parts{};\n    std::string format{"nup"};\n    bool is_switch1{};\n    std::string update_path;\n    std::string update_version;\n    std::vector<std::string> dlc_paths;')]: patch(n,before,after)
     n='menu/source/library.cpp'
     patch(n,'#include "nup.h"','#include "nup.h"\n#include "nx2link/input.hpp"\n#include "nx2link/sw1_container.hpp"')
     patch(n,'"/library.txt"','"/library_v2.txt"')
@@ -124,6 +124,18 @@ def prepare():
             }
         }
     }
+    // Their DLC packages too (note == "dlc"; the id read is the DLC's with its index digits cleared, the game's 0x1000 lower),
+    // every one: the menu extracts the newest of each DLC (N Launcher).
+    std::map<std::string, std::vector<std::string>> sw1_dlcs;
+    for (const auto& g : games) {
+        if (g.is_switch1 && g.format != "nup" && g.note == "dlc" && !g.id.empty()) {
+            const std::uint64_t dlc_base = std::strtoull(g.id.c_str(), nullptr, 16);
+            if (dlc_base <= 0x1000) continue;
+            char app[20];
+            std::snprintf(app, sizeof app, "%016llx", static_cast<unsigned long long>(dlc_base - 0x1000));
+            sw1_dlcs[app].push_back(g.path);
+        }
+    }
     games.erase(std::remove_if(games.begin(), games.end(), [](const Game& g) {
         return g.is_switch1 && g.format != "nup" && (g.note == "update" || g.note == "dlc");
     }), games.end());
@@ -134,6 +146,8 @@ def prepare():
                 g.update_path = it->second.path;
                 g.update_version = it->second.version;
             }
+            auto dit = sw1_dlcs.find(Lower(g.id));
+            if (dit != sw1_dlcs.end()) g.dlc_paths = dit->second;
         }
     }
     // Also include already-extracted Switch 1 games under kHome/<tid>/game/ even if the original NSP/XCI/NSZ was deleted.
@@ -164,6 +178,8 @@ def prepare():
             g.update_path = uit->second.path;
             g.update_version = uit->second.version;
         }
+        auto dit = sw1_dlcs.find(low_id);
+        if (dit != sw1_dlcs.end()) g.dlc_paths = dit->second;
         std::error_code ec;
         const auto rbin = gdir / "romfs.bin";
         if (std::filesystem::is_regular_file(rbin, ec)) g.size = std::filesystem::file_size(rbin, ec);
@@ -176,7 +192,7 @@ def prepare():
     }
     std::sort(games.begin(), games.end(), [](const Game& a, const Game& b) {''')
     # Required by runtime_error on all supported compilers.
-    patch(n,'#include <cstring>','#include <cstring>\n#include <stdexcept>')
+    patch(n,'#include <cstring>','#include <cstring>\n#include <cstdlib>\n#include <stdexcept>')
     patch(n,'            mkdir(OnCard(card_path.substr(0, at)).c_str(), 0777);','            std::error_code ec; std::filesystem::create_directory(std::filesystem::u8path(OnCard(card_path.substr(0, at))),ec);')
     # Native UTF-8 paths on SD, wide paths on Windows. C stat/opendir use the Windows ANSI codepage.
     p=out/n;s=p.read_text(encoding='utf-8')

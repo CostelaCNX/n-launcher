@@ -96,6 +96,10 @@ Result serviceDispatchImpl(Service* s, u32 request_id, const void* in, u32 in_si
 #define serviceDispatch(_s, _rid, ...) serviceDispatchImpl((_s), (_rid), NULL, 0, NULL, 0, (SfDispatchParams){__VA_ARGS__})
 #define serviceDispatchIn(_s, _rid, _in, ...) \
     serviceDispatchImpl((_s), (_rid), &(_in), sizeof(_in), NULL, 0, (SfDispatchParams){__VA_ARGS__})
+#define serviceDispatchOut(_s, _rid, _out, ...) \
+    serviceDispatchImpl((_s), (_rid), NULL, 0, &(_out), sizeof(_out), (SfDispatchParams){__VA_ARGS__})
+#define serviceDispatchInOut(_s, _rid, _in, _out, ...) \
+    serviceDispatchImpl((_s), (_rid), &(_in), sizeof(_in), &(_out), sizeof(_out), (SfDispatchParams){__VA_ARGS__})
 
 enum { FsOpenMode_Read = BIT(0), FsOpenMode_Write = BIT(1), FsOpenMode_Append = BIT(2) };
 enum { FsWriteOption_None = 0, FsWriteOption_Flush = BIT(0) };

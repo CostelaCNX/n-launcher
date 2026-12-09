@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <iterator>
 #include <memory>
 #include <sstream>
 #ifdef __SWITCH2__
@@ -1838,6 +1839,189 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
         fs::remove_all(stage, ec);
         throw;
     }
+}
+
+namespace {
+
+// The data NCA (content type Data 4 or PublicData 5) of a DLC of the game app_id (its id: the game's + 0x1000 + its index),
+// the biggest when several; with the container's entries and tickets. false with `error` when none (NCZ, another game's).
+bool find_aoc_data(const Input& input, const KeySet& keys, uint64_t app_id, std::vector<Entry>& entries,
+                   std::map<std::array<uint8_t, 16>, std::array<uint8_t, 16>>& tickets, Entry& data_entry, uint8_t hdr[0xC00],
+                   std::string& error) {
+    if (!keys.has_header_key) {
+        error = "Coloque prod.keys em /switch/prod.keys";
+        return false;
+    }
+    if (!parse_container_entries(input, entries, error)) return false;
+    collect_tickets(input, entries, tickets);
+    bool found = false, other_game = false, compressed = false;
+    for (const auto& e : entries) {
+        const std::string low = lower_ascii(e.name);
+        const bool is_nca = low.size() > 4 && low.substr(low.size() - 4) == ".nca";
+        const bool is_ncz = low.size() > 4 && low.substr(low.size() - 4) == ".ncz";
+        if ((!is_nca && !is_ncz) || e.size < 0xC00) continue;
+        auto h = input.read(e.offset, 0xC00);
+        aes128_xts_decrypt(keys.header_key.data(), 0, h.data(), h.size());
+        if (std::memcmp(h.data() + 0x200, "NCA3", 4) != 0 && std::memcmp(h.data() + 0x200, "NCA2", 4) != 0) continue;
+        if (h[0x205] != 4 && h[0x205] != 5) continue;
+        const uint64_t tid = rd64(h.data() + 0x210);
+        if ((tid & 0xFFF) == 0 || aoc_application_of(tid) != app_id) {
+            other_game = true;
+            continue;
+        }
+        if (is_ncz) {
+            compressed = true;
+            continue;
+        }
+        if (!found || e.size > data_entry.size) data_entry = e, std::memcpy(hdr, h.data(), 0xC00), found = true;
+    }
+    if (!found) {
+        error = compressed ? "DLC compactado (NSZ/NCZ) ainda não é suportado: use o NSP do DLC"
+                : other_game ? "Este DLC é de outro jogo"
+                : "NCA de dados do DLC não encontrado (verifique se é um DLC e se prod.keys está completo)";
+        return false;
+    }
+    return true;
+}
+
+// The version in the content meta (.cnmt in the PFS0 of the meta NCA, content type 1) of the title tid; 0 when not read.
+uint32_t aoc_meta_version(const Input& input, const KeySet& keys, const std::vector<Entry>& entries,
+                          const std::map<std::array<uint8_t, 16>, std::array<uint8_t, 16>>& tickets, uint64_t tid) {
+    for (const auto& e : entries) {
+        const std::string low = lower_ascii(e.name);
+        if (low.size() < 4 || low.substr(low.size() - 4) != ".nca" || e.size < 0xC00) continue;
+        auto h = input.read(e.offset, 0xC00);
+        aes128_xts_decrypt(keys.header_key.data(), 0, h.data(), h.size());
+        if ((std::memcmp(h.data() + 0x200, "NCA3", 4) != 0 && std::memcmp(h.data() + 0x200, "NCA2", 4) != 0) || h[0x205] != 1 ||
+            rd64(h.data() + 0x210) != tid)
+            continue;
+        uint8_t key[16]{};
+        if (!derive_nca_body_key(h.data(), keys, tickets, key)) continue;
+        for (int i = 0; i < 4; ++i) {
+            const uint32_t mstart = rd32(h.data() + 0x240 + i * 0x10), mend = rd32(h.data() + 0x244 + i * 0x10);
+            const uint8_t* fsh = h.data() + 0x400 + i * 0x200;
+            if (mend <= mstart || fsh[2] != 1) continue;
+            const uint64_t pfs = uint64_t(mstart) * 0x200 + rd64(fsh + 0x40), limit = rd64(fsh + 0x48);
+            const bool enc = fsh[4] != 1;
+            CachedReader reader(input);
+            std::vector<uint8_t> tmp(0x10000 + 32);
+            uint8_t head[0x10]{};
+            read_ctr_cached(reader, e.offset, pfs, key, fsh + 0x140, head, sizeof head, tmp, enc);
+            const uint32_t count = rd32(head + 4), names = rd32(head + 8);
+            if (std::memcmp(head, "PFS0", 4) != 0 || !count || count > 16 || names > 0x1000) continue;
+            std::vector<uint8_t> table(size_t(count) * 0x18 + names);
+            read_ctr_cached(reader, e.offset, pfs + 0x10, key, fsh + 0x140, table.data(), table.size(), tmp, enc);
+            for (uint32_t f = 0; f < count; ++f) {
+                const uint8_t* fe = table.data() + f * 0x18;
+                const uint32_t at = rd32(fe + 16);
+                if (at >= names) continue;
+                const std::string name(reinterpret_cast<const char*>(table.data() + count * 0x18 + at),
+                                       strnlen(reinterpret_cast<const char*>(table.data() + count * 0x18 + at), names - at));
+                const uint64_t off = 0x10 + table.size() + rd64(fe);
+                if (name.size() < 5 || name.substr(name.size() - 5) != ".cnmt" || rd64(fe + 8) < 12 || off + 12 > limit) continue;
+                uint8_t meta[12]{};
+                read_ctr_cached(reader, e.offset, pfs + off, key, fsh + 0x140, meta, sizeof meta, tmp, enc);
+                if (rd64(meta) == tid) return rd32(meta + 8);
+            }
+        }
+    }
+    return 0;
+}
+
+} // namespace
+
+bool read_aoc_identity(const Input& input, const KeySet& keys, uint64_t app_id, AocIdentity& out, std::string& error) {
+    out = {};
+    std::vector<Entry> entries;
+    std::map<std::array<uint8_t, 16>, std::array<uint8_t, 16>> tickets;
+    Entry data_entry{};
+    uint8_t hdr[0xC00]{};
+    if (!find_aoc_data(input, keys, app_id, entries, tickets, data_entry, hdr, error)) return false;
+    const uint64_t tid = rd64(hdr + 0x210);
+    out.index = uint32_t(tid & 0xFFF);
+    out.nca = data_entry.name;
+    out.version = aoc_meta_version(input, keys, entries, tickets, tid);
+    return true;
+}
+
+bool extract_aoc_for_layered(const Input& input, const KeySet& keys, const std::filesystem::path& aoc_dir, uint64_t app_id,
+                             uint32_t& index, const Sw1Progress& progress, std::string& error, uint64_t part_size) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    index = 0;
+    std::vector<Entry> entries;
+    std::map<std::array<uint8_t, 16>, std::array<uint8_t, 16>> tickets;
+    Entry data_entry{};
+    uint8_t hdr[0xC00]{};
+    if (!find_aoc_data(input, keys, app_id, entries, tickets, data_entry, hdr, error)) return false;
+    index = uint32_t(rd64(hdr + 0x210) & 0xFFF);
+    uint8_t key[16]{};
+    if (!derive_nca_body_key(hdr, keys, tickets, key)) {
+        error = "Chave do DLC ausente (ticket/title.keys ou key_area_key_application em prod.keys)";
+        return false;
+    }
+    int sec = -1;
+    uint64_t romfs_off = 0, romfs_size = 0;
+    bool enc = true;
+    for (int i = 0; i < 4 && sec < 0; ++i) {
+        const uint32_t mstart = rd32(hdr + 0x240 + i * 0x10), mend = rd32(hdr + 0x244 + i * 0x10);
+        if (mend <= mstart) continue;
+        const uint8_t* fsh = hdr + 0x400 + i * 0x200;
+        if (fsh[2] != 0 || std::memcmp(fsh + 0x08, "IVFC", 4) != 0) continue;
+        if (BktrPatch::is_bktr(fsh)) {
+            error = "DLC com patch de dados (BKTR) ainda não é suportado";
+            return false;
+        }
+        sec = i;
+        romfs_off = uint64_t(mstart) * 0x200 + rd64(fsh + 0x90);
+        romfs_size = rd64(fsh + 0x98);
+        enc = fsh[4] != 1;
+    }
+    if (sec < 0 || romfs_size < 0x50) {
+        error = "RomFS do DLC não encontrada";
+        return false;
+    }
+    char name[8];
+    std::snprintf(name, sizeof name, "%04x", unsigned(index));
+    const fs::path dir = aoc_dir / name;
+    const std::string mark = "nca=" + data_entry.name + "\nsize=" + std::to_string(romfs_size) + "\n";
+    {
+        std::ifstream had(dir / ".ok", std::ios::binary);
+        std::string seen((std::istreambuf_iterator<char>(had)), std::istreambuf_iterator<char>());
+        if (had && seen == mark) {
+            if (progress) progress("DLC já extraído", 1.0);
+            return true;
+        }
+    }
+    fs::create_directories(aoc_dir, ec);
+    try {
+        CachedReader reader(input);
+        std::vector<uint8_t> buf(4u << 20), tmp((4u << 20) + 32);
+        uint64_t done = 0, last = 0;
+        uint32_t files = 0;
+        const uint8_t* ctr = hdr + 0x400 + sec * 0x200 + 0x140;
+        const char* label = "Extraindo DLC";
+        if (progress) progress(fmt_progress(label, 0, romfs_size, 0), 0.0);
+        // (always a folder of parts, whatever the card: one layout for the module to read)
+        if (!stream_ctr_to_file(reader, data_entry.offset, romfs_off, romfs_size, key, ctr, dir, buf, tmp, done, romfs_size, files,
+                                false, last, progress, label, error, enc, part_size)) {
+            fs::remove_all(dir, ec);
+            return false;
+        }
+        std::ofstream ok(dir / ".ok", std::ios::binary | std::ios::trunc);
+        ok << mark;
+        ok.close();
+        if (!ok) {
+            error = "Não foi possível gravar o marcador do DLC";
+            fs::remove_all(dir, ec);
+            return false;
+        }
+    } catch (...) {
+        fs::remove_all(dir, ec);
+        throw;
+    }
+    if (progress) progress("DLC extraído", 1.0);
+    return true;
 }
 
 #ifdef __SWITCH2__

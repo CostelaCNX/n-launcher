@@ -41,6 +41,10 @@ extern Result nnSmGetServiceHandle(Handle* out, const char* name, size_t length)
     __asm__("_ZN2nn2sm16GetServiceHandleEPNS_3svc6HandleEPKcm") __attribute__((weak));
 // (N Launcher addition) The SDK's nn::oe::FinishStartupLogo: IApplicationFunctions NotifyRunning on the SDK's own applet session.
 extern void nnOeFinishStartupLogo(void) __asm__("_ZN2nn2oe17FinishStartupLogoEv") __attribute__((weak));
+// (N Launcher addition) The SDK's add-on content client: its aoc:u session opened by Initialize and closed by Finalize when
+// the last user leaves (counted).
+extern void nnAocInitialize(void) __asm__("_ZN2nn3aoc10InitializeEv") __attribute__((weak));
+extern void nnAocFinalize(void) __asm__("_ZN2nn3aoc8FinalizeEv") __attribute__((weak));
 
 // hooks.s
 extern void standinEntry16(void);
@@ -283,6 +287,7 @@ static u32 standinAnswer(u8* m, u32 h) {
 /// A request sent to the kernel. When it asked SM for a service (in either
 /// form) and SM refused it, the answer is made over into a session of the
 /// module's, if the service is one to stand in for.
+static void aocServiceGiven(const char* name, const u8* m);  // (the add-on content service's session, below)
 static u32 sendReal(u8* m, u64 size, u32 h, int user_buffer) {
     const u32 type = rd32(m) & 0xFFFF;
     const u8* q = payload(m, "SFCI");
@@ -299,6 +304,7 @@ static u32 sendReal(u8* m, u64 size, u32 h, int user_buffer) {
     if (rc || !asks) return rc;
     const u8* answer = payload(m, "SFCO");
     const u32 said = q ? (answer ? rd32(answer + 8) : 0) : shortResult(m);
+    if (said == 0) aocServiceGiven(name, m);
     if (said != 0x1015) return rc;
     for (u32 k = 0; k < 8; k++)
         if (name[k] && (name[k] < 0x20 || name[k] >= 0x7F)) return rc;
@@ -383,6 +389,7 @@ static struct {
 } save_users[SAVE_USERS];
 static u32 save_user_count;
 static Handle save_sd;  // the SD card's file system
+static Handle card_sd;  // the same, kept whenever the card was opened (the saves', the log's or the add-on content's)
 static int save_state;  // 0: no folder set; 1: served; 2: a folder set, and the card not reached
 static u8 save_lock;
 static char save_temp[0x230];   // the temporary storage's folder: "<the saves' folder's parent>/lfs-temporary" ("": not served)
@@ -740,6 +747,385 @@ __attribute__((noinline)) static int cacheCreateTry(u8* m, u64 size, int user_bu
     return 1;
 }
 
+// ---- the game's add-on content on the SD card (N Launcher addition) ----------
+// A game asks the add-on content service (aoc:u) which of its add-on content there is, then opens each one's data with the
+// file system's OpenDataStorageByDataId (fsp-srv 202; its id: the game's + 0x1000 + its index) and reads it as a storage. Run
+// in another title's place, the service answers with that title's add-on content (none of the game's). With a folder written
+// here by the tool that installs the module (standinAoc: the folder, the game's id, the indexes), each one's data is a folder
+// of parts on the card, "<dir>/<index, 4 hex digits>/00", "01", ... (FAT32 keeps no file of 4 GiB): the service's count,
+// list, base id and preparation are answered here with those (its other commands, its event and the objects it hands out,
+// stay the service's), and a request for one of those ids is answered with a storage of the module's own, read from the parts.
+// What the service is told when a game mounts or unmounts added content, or checks it is mounted, isn't sent: it knows nothing
+// of content on the card, and answered the check with an error the SDK ended the game on (nx2-relink issue 25, found with the
+// loader's same answers). With the game's id and no add-on content (turned off in the menu), the service's count and list are
+// answered with none: the game runs as without its add-on content (the title's own, the service's answer, aren't the game's).
+__attribute__((used, visibility("hidden"))) volatile struct {
+    char magic[16];
+    char dir[0x200];  // the folder, as kaiHEN takes it, without "sdmc:"
+    u64 application;  // the game's own id; its add-on content's base id is this + 0x1000
+    u32 count;
+    u32 reserved;
+    u16 index[64];
+} standinAoc = {"NX2STANDIN-AOC1", {0}, 0, 0, 0, {0}};
+_Static_assert(__builtin_offsetof(__typeof__(standinAoc), application) == 0x210 && __builtin_offsetof(__typeof__(standinAoc), count) == 0x218 &&
+                   __builtin_offsetof(__typeof__(standinAoc), index) == 0x220 && sizeof standinAoc == 0x2A0,
+               "the layout N Launcher writes (src/lfs/lfs_core.h, standin_in)");
+
+#define AOC_OBJECT(id) (((u32)(id) & 0xFFFF0000u) == 0x4E410000u)  // "NA": a storage of the module's in fsp-srv's domain
+#define AOC_HANDLE(h) (((u32)(h) & 0xF0000000u) == 0x60000000u)
+#define AOC_STORAGES 16
+#define AOC_PARTS 64
+static struct {
+    u8 used;
+    u16 index;
+    u32 parts;
+    u64 size;
+    Handle files[AOC_PARTS];
+    u64 sizes[AOC_PARTS];
+} aoc_store[AOC_STORAGES];
+static Handle aoc_session;  // the game's aoc:u session (0: not seen)
+static u32 aoc_root;        // its object when the SDK made it a domain (0: not a domain)
+
+static void logLine(const char* text);                  // (the log, below)
+static void logLineHex(const char* text, u32 value);
+static void logLineHex4(const char* text, u64 a, u64 b, u64 c, u64 d);
+static int logging(void);  // (the log on)
+static u32 aocCount(void) { return standinAoc.count < 64 ? standinAoc.count : 64; }
+static int aocOn(void) { return standinAoc.application != 0; }  // (with none on the card: the game told it has none)
+/// The SM answer to a request for "aoc:u" (exactly that name): its session kept, to be told from the others.
+static void aocServiceGiven(const char* name, const u8* m) {
+    if (!aocOn() || name[0] != 'a' || name[1] != 'o' || name[2] != 'c' || name[3] != ':' || name[4] != 'u' || name[5]) return;
+    if (!(rd32(m + 4) >> 31)) return;
+    const u32 d = rd32(m + 8);
+    const u32 at = 12 + ((d & 1) ? 8 : 0) + 4 * (d >> 1 & 15);  // (the copied handles first, then the moved ones)
+    if (!(d >> 5 & 15) || at + 4 > 0x100) return;
+    aoc_session = rd32(m + at), aoc_root = 0;
+    logLineHex("add-on content: the game's aoc:u session: ", aoc_session);
+}
+/// The SDK opens aoc:u as it starts (nninitInitializeSdkModule calls nn::aoc::Initialize), before the module patches its
+/// calls: SM's answer that tells the service's session is never seen and the game's requests all go to the console's
+/// service. With add-on content on the card, the SDK's client is closed and opened again (with the calls patched), so it
+/// asks SM again and that session is the one its requests use from then on. Before the game's main: no request in flight.
+/// A client also used by the game itself (counted twice) stays open: then the console's service answers, as before.
+static void aocReconnect(void) {
+    if (!aocOn() || (aocCount() && !card_sd) || aoc_session || !nnAocInitialize || !nnAocFinalize) return;
+    nnAocFinalize();
+    nnAocInitialize();
+    if (!aoc_session) logLine("add-on content: the SDK's aoc:u session wasn't opened again here: the console's service answers the game");
+}
+/// Where an add-on content's data id is one of those on the card: its place in standinAoc.index, or -1. The id the SDK builds
+/// from the service's base id (answered here: the game's) and the index; or, as the NUP loader takes it, any id but the
+/// system's own data with one of those indexes in its last digits.
+static int aocWhich(u64 id) {
+    const u64 base = standinAoc.application + 0x1000;
+    const u64 high = id >> 12;
+    const int ours = (id & ~0xFFFull) == base;
+    if (!ours && (high == 0x0100000000000ull || high == 0x0400000000000ull)) return -1;
+    for (u32 k = 0; k < aocCount(); k++)
+        if ((id & 0xFFF) == standinAoc.index[k]) return (int)k;
+    return -1;
+}
+static void aocClose(u32 slot) {
+    if (slot >= AOC_STORAGES) return;
+    saveTake();
+    const int was = aoc_store[slot].used;
+    aoc_store[slot].used = 0;
+    saveGive();
+    if (!was) return;
+    for (u32 k = 0; k < aoc_store[slot].parts; k++) svcCloseHandle(aoc_store[slot].files[k]);
+    aoc_store[slot].parts = 0;
+}
+/// A storage of one add-on content's parts, opened on the card: its slot, or -1. Uses the thread's message buffer.
+__attribute__((noinline)) static int aocOpen(u32 which) {
+    if (!card_sd || which >= aocCount()) return -1;
+    int slot = -1;
+    saveTake();
+    for (u32 k = 0; k < AOC_STORAGES && slot < 0; k++)
+        if (!aoc_store[k].used) slot = (int)k, aoc_store[k].used = 1;
+    saveGive();
+    if (slot < 0) return -1;
+    aoc_store[slot].index = standinAoc.index[which], aoc_store[slot].parts = 0, aoc_store[slot].size = 0;
+    char path[0x301];
+    u32 n = 0;
+    for (; standinAoc.dir[n] && n < sizeof standinAoc.dir - 1 && n < 0x2E0; n++) path[n] = standinAoc.dir[n];
+    path[n++] = '/';
+    for (int shift = 12; shift >= 0; shift -= 4) path[n++] = "0123456789abcdef"[(standinAoc.index[which] >> shift) & 15];
+    path[n++] = '/';
+    Service fs;
+    serviceCreate(&fs, card_sd);
+    for (u32 part = 0; part < AOC_PARTS; part++) {
+        path[n] = (char)('0' + part / 10), path[n + 1] = (char)('0' + part % 10);
+        for (u32 z = n + 2; z < sizeof path; z++) path[z] = 0;
+        Service file = {0};
+        const u32 mode = FsOpenMode_Read;
+        if (R_FAILED(serviceDispatchIn(&fs, 8, mode, .buffer_attrs = {SfBufferAttr_HipcPointer | SfBufferAttr_In},
+                                       .buffers = {{path, sizeof path}}, .out_num_objects = 1, .out_objects = &file)))
+            break;  // OpenFile: the parts end where one isn't there
+        s64 size = 0;
+        if (R_FAILED(serviceDispatchOut(&file, 4, size)) || size <= 0) {  // GetSize
+            svcCloseHandle(file.session);
+            break;
+        }
+        aoc_store[slot].files[part] = file.session, aoc_store[slot].sizes[part] = (u64)size;
+        aoc_store[slot].size += (u64)size, aoc_store[slot].parts = part + 1;
+    }
+    if (!aoc_store[slot].parts) {
+        aocClose((u32)slot);
+        return -1;
+    }
+    return slot;
+}
+/// Bytes of a storage into the game's buffer, across its parts: 0, or the file system's error. A read that starts inside and
+/// runs past the end gets zeros there (the console's storage of a content is its section, padded past the data).
+__attribute__((noinline)) static u32 aocRead(u32 slot, u64 offset, u8* to, u64 size) {
+    const u64 total = aoc_store[slot].size;
+    if (offset > total) {
+        logLineHex4("add-on content: a read past the end refused (offset size total): ", offset, size, total, 0);
+        return 0x2EE202;  // (fs: out of range)
+    }
+    if (size > total - offset) {
+        logLineHex4("add-on content: a read running past the end, zeros there (offset size total): ", offset, size, total, 0);
+        for (u64 k = total - offset; k < size; k++) to[k] = 0;
+        size = total - offset;
+    }
+    u64 start = 0;
+    for (u32 k = 0; k < aoc_store[slot].parts && size; k++) {
+        const u64 part = aoc_store[slot].sizes[k];
+        if (offset >= start + part) {
+            start += part;
+            continue;
+        }
+        const u64 at = offset - start, take = size < part - at ? size : part - at;
+        Service file;
+        serviceCreate(&file, aoc_store[slot].files[k]);
+        const struct {
+            u32 option;
+            u32 pad;
+            s64 offset;
+            s64 size;
+        } in = {0, 0, (s64)at, (s64)take};
+        s64 got = 0;
+        const Result rc = serviceDispatchInOut(&file, 0, in, got,
+                                               .buffer_attrs = {SfBufferAttr_HipcMapAlias | SfBufferAttr_Out | SfBufferAttr_HipcMapTransferAllowsNonSecure},
+                                               .buffers = {{to, take}});  // IFile Read
+        if (R_FAILED(rc) || (u64)got != take) {
+            logLineHex4("add-on content: a part's read failed (part offset size result/read): ", k, at, take,
+                        R_FAILED(rc) ? rc : (u64)got);
+            return R_FAILED(rc) ? rc : 0x2EE202;
+        }
+        to += take, offset += take, size -= take, start += part;
+    }
+    if (size) logLineHex4("add-on content: the parts ended before the data (left offset total): ", size, offset, total, 0);
+    return size ? 0x2EE202 : 0;
+}
+/// The game's buffer a request's answer fills (an array, the bytes read): its mapped buffer when it has room, else its first
+/// receive static (a pointer buffer: the SDK picks one for a small array, its "auto select", and leaves the mapped one empty);
+/// the kernel would copy the answer's bytes there, the module writes them itself, in the same process. NULL when none.
+static u8* outBuffer(const HipcParsedRequest* req, u64* size) {
+    if (req->meta.num_recv_buffers && hipcGetBufferSize(&req->data.recv_buffers[0])) {
+        *size = hipcGetBufferSize(&req->data.recv_buffers[0]);
+        return (u8*)hipcGetBufferAddress(&req->data.recv_buffers[0]);
+    }
+    if (req->meta.num_recv_statics && req->meta.num_recv_statics != HIPC_AUTO_RECV_STATIC && req->data.recv_list) {
+        const HipcRecvListEntry* e = &req->data.recv_list[0];
+        *size = e->size;
+        return (u8*)(uintptr_t)((u64)e->address_low | (u64)e->address_high << 32);
+    }
+    *size = 0;
+    return 0;
+}
+/// (With the log on) the add-on content's reads timed: each one slower than a frame at 30 fps logged (the first 64), and a
+/// summary every 4096 reads: to tell the card's reads from other causes when the game stutters.
+static u32 aoc_reads, aoc_slow_logged;
+static u64 aoc_read_bytes, aoc_read_ns, aoc_read_max_ns;
+static void aocTimed(u64 offset, u64 size, u64 ns) {
+    __atomic_fetch_add(&aoc_read_bytes, size, __ATOMIC_RELAXED);
+    const u64 total = __atomic_add_fetch(&aoc_read_ns, ns, __ATOMIC_RELAXED);
+    u64 max = __atomic_load_n(&aoc_read_max_ns, __ATOMIC_RELAXED);
+    while (ns > max && !__atomic_compare_exchange_n(&aoc_read_max_ns, &max, ns, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
+    if (ns > 33333333ull && __atomic_fetch_add(&aoc_slow_logged, 1, __ATOMIC_RELAXED) < 64)
+        logLineHex4("add-on content: a slow read (offset size microseconds): ", offset, size, ns / 1000, 0);
+    const u32 n = __atomic_add_fetch(&aoc_reads, 1, __ATOMIC_RELAXED);
+    if (!(n % 4096))
+        logLineHex4("add-on content: reads so far (count bytes average-us slowest-us): ", n,
+                    __atomic_load_n(&aoc_read_bytes, __ATOMIC_RELAXED), total / n / 1000,
+                    __atomic_load_n(&aoc_read_max_ns, __ATOMIC_RELAXED) / 1000);
+}
+/// A request to one of the module's storages (IStorage): answered into `raw`; its result.
+static u32 aocStorage(u32 slot, u32 cmd, const u8* args, const u8* args_end, HipcParsedRequest* req, u8* raw, u32* raw_size) {
+    *raw_size = 0;
+    if (cmd == 0) {  // Read(offset, size) into the buffer
+        u64 room = 0;
+        u8* buf = outBuffer(req, &room);
+        const u64 offset = args + 16 <= args_end ? rd64(args) : 0, size = args + 16 <= args_end ? rd64(args + 8) : 0;
+        if (args + 16 <= args_end && !size) return 0;  // nothing to read (X-2 asks so, with an empty buffer): done
+        if (args + 16 > args_end || !buf || size > room) {
+            logLineHex4("add-on content: a read without its buffer (offset size room buffers): ", offset, size, room,
+                        (u64)req->meta.num_recv_buffers << 32 | req->meta.num_recv_statics);
+            return 0x2EE202;
+        }
+        if (!logging()) return aocRead(slot, offset, buf, size);
+        const u64 start = armGetSystemTick();
+        const u32 result = aocRead(slot, offset, buf, size);
+        aocTimed(offset, size, armTicksToNs(armGetSystemTick() - start));
+        return result;
+    }
+    if (cmd == 4) {  // GetSize
+        const u64 size = aoc_store[slot].size;
+        for (u32 k = 0; k < 8; k++) raw[k] = (u8)(size >> (8 * k));
+        *raw_size = 8;
+        return 0;
+    }
+    if (cmd == 1 || cmd == 3) return 0x313802;  // Write, SetSize: the data can't be written (fs: unsupported operation)
+    for (u32 k = 0; k < 0x40; k++) raw[k] = 0;  // Flush, OperateRange: done, nothing to say
+    *raw_size = cmd == 5 ? 0x40 : 0;
+    return 0;
+}
+/// The add-on content service's commands answered here (the root object's): count, list, base id, preparation, and the three
+/// mount notices. 1 when answered (`raw`: what it gives back), 0 when the service's own.
+static int aocService(u32 cmd, const u8* args, const u8* args_end, HipcParsedRequest* req, u8* raw, u32* raw_size) {
+    *raw_size = 0;
+    const u32 count = aocCount();
+    if (cmd == 2) {  // CountAddOnContent
+        put32(raw, count), *raw_size = 4;
+        logLineHex("add-on content: the service's count answered from the card: ", count);
+        return 1;
+    }
+    if (cmd == 3) {  // ListAddOnContent(offset, count): the indexes, into the buffer
+        u64 room = 0;
+        u8* buf = outBuffer(req, &room);
+        if (args + 8 > args_end || !buf) return 0;
+        const u32 from = rd32(args), want = rd32(args + 4);
+        u32 n = 0;
+        for (u32 k = from; k < count && n < want && n < room / 4; k++, n++) put32(buf + 4 * n, standinAoc.index[k]);
+        put32(raw, n), *raw_size = 4;
+        logLineHex("add-on content: the service's list answered from the card: ", n);
+        return 1;
+    }
+    if (cmd == 5) {  // GetAddOnContentBaseId
+        const u64 base = standinAoc.application + 0x1000;
+        for (u32 k = 0; k < 8; k++) raw[k] = (u8)(base >> (8 * k));
+        *raw_size = 8;
+        return 1;
+    }
+    return cmd == 6 || cmd == 7 || cmd == 11 || cmd == 12 || cmd == 50;  // Prepare..., NotifyMount/Unmount, CheckMountStatus
+}
+/// A request the SDK sends, looked at for the add-on content: to the service, to a storage of the module's, or asking the file
+/// system for one. 1: answered here (*out is what the system call returns); 0: not the module's.
+__attribute__((noinline)) static int aocTry(u8* m, u64 size, u32 h, int user_buffer, u32* out) {
+    if (!aocOn()) return 0;
+    const u32 type = rd32(m) & 0xFFFF;
+    const u64 limit = user_buffer ? size : 0x100;
+    if (AOC_HANDLE(h)) {  // a storage of the module's, as a session of its own
+        const u32 slot = h & 0xFFFF;
+        if (type == 2 || slot >= AOC_STORAGES || !aoc_store[slot].used) {
+            *out = 0xF601;
+            return 1;
+        }
+        HipcParsedRequest req = hipcParseRequest(m);
+        u8* d = saveData(m, &req);
+        if (type == 5 || type == 7) {  // control: the pointer buffer's size is the card's; nothing else is offered
+            const u32 cmd = d + 16 <= m + limit && rd32(d) == SFCI ? rd32(d + 8) : ~0u;
+            if (cmd == 3) {
+                *out = saveSend(m, size, card_sd, user_buffer);
+                return 1;
+            }
+            saveAnswerPlain(m, SAVE_NONE, 0);
+            *out = 0;
+            return 1;
+        }
+        const u8* end = (const u8*)req.data.data_words + 4 * req.meta.num_data_words;
+        if (end > m + limit || d + 16 > end || rd32(d) != SFCI) {
+            saveAnswerPlain(m, SAVE_NONE, 0);
+            *out = 0;
+            return 1;
+        }
+        u8 raw[0x40];
+        u32 raw_size = 0;
+        const u32 result = aocStorage(slot, rd32(d + 8), d + 16, end, &req, raw, &raw_size);
+        saveAnswerPlainData(m, result, raw, raw_size);
+        *out = 0;
+        return 1;
+    }
+    if (type != 4 && type != 6 && type != 5 && type != 7) return 0;
+    HipcParsedRequest req = hipcParseRequest(m);
+    u8* d = saveData(m, &req);
+    const u8* end = (const u8*)req.data.data_words + 4 * req.meta.num_data_words;
+    if (end > m + limit || d + 16 > end) return 0;
+    if (h == aoc_session && (type == 5 || type == 7)) {  // the service's session made a domain: its root object kept
+        const int convert = rd32(d) == SFCI && rd32(d + 8) == 0;
+        *out = saveSend(m, size, h, user_buffer);
+        const u8* answer = payload(m, "SFCO");
+        if (!*out && convert && answer && !rd32(answer + 8)) {
+            aoc_root = rd32(answer + 16);
+            logLineHex("add-on content: its session made a domain, its object: ", aoc_root);
+        }
+        return 1;
+    }
+    if (type != 4 && type != 6) return 0;
+    u8 raw[0x40];
+    u32 raw_size = 0;
+    if (rd32(d) == SFCI) {  // no domain
+        const u32 cmd = rd32(d + 8);
+        if (h == aoc_session && !aoc_root) {
+            if (!aocService(cmd, d + 16, end, &req, raw, &raw_size)) {
+                logLineHex("add-on content: a command of the service left to it: ", cmd);
+                return 0;
+            }
+            saveAnswerPlainData(m, 0, raw, raw_size);
+            *out = 0;
+            return 1;
+        }
+        if (cmd != 202 || d + 16 + 16 > end) return 0;
+        const int which = aocWhich(rd64(d + 16 + 8));
+        if (which < 0) return 0;
+        const int slot = aocOpen((u32)which);
+        logLineHex(slot < 0 ? "add-on content: its data couldn't be opened on the card, index " : "add-on content: its data given from the card, index ",
+                   standinAoc.index[which]);
+        if (slot < 0) saveAnswerPlain(m, SAVE_NONE, 0);
+        else saveAnswerPlain(m, 0, 0x60000000u | (u32)slot);
+        *out = 0;
+        return 1;
+    }
+    if (d[0] == 2 && AOC_OBJECT(rd32(d + 4))) {  // a storage of the module's closed
+        aocClose(rd32(d + 4) & 0xFFFF);
+        zero(m, 0x100);
+        *out = 0;
+        return 1;
+    }
+    if (d[0] != 1 || d + 32 > end || rd32(d + 16) != SFCI) return 0;
+    const u32 object = rd32(d + 4), cmd = rd32(d + 24);
+    if (AOC_OBJECT(object)) {
+        const u32 slot = object & 0xFFFF;
+        if (slot >= AOC_STORAGES || !aoc_store[slot].used) saveAnswerDomain(m, SAVE_NONE, 0, 0, 0);
+        else {
+            const u32 result = aocStorage(slot, cmd, d + 32, end, &req, raw, &raw_size);
+            saveAnswerDomain(m, result, raw, raw_size, 0);
+        }
+        *out = 0;
+        return 1;
+    }
+    if (h == aoc_session && aoc_root && object == aoc_root) {
+        if (!aocService(cmd, d + 32, end, &req, raw, &raw_size)) {
+            logLineHex("add-on content: a command of the service left to it: ", cmd);
+            return 0;
+        }
+        saveAnswerDomain(m, 0, raw, raw_size, 0);
+        *out = 0;
+        return 1;
+    }
+    if (cmd != 202 || d + 32 + 16 > end) return 0;
+    const int which = aocWhich(rd64(d + 32 + 8));
+    if (which < 0) return 0;
+    const int slot = aocOpen((u32)which);
+    logLineHex(slot < 0 ? "add-on content: its data couldn't be opened on the card, index " : "add-on content: its data given from the card, index ",
+               standinAoc.index[which]);
+    if (slot < 0) saveAnswerDomain(m, SAVE_NONE, 0, 0, 0);
+    else saveAnswerDomain(m, 0, 0, 0, 0x4E410000u | (u32)slot);
+    *out = 0;
+    return 1;
+}
+
 // ---- a log of the game's requests (N Launcher addition) --------------------
 // With a path written here by the tool that installs the module (standinLog.path, an SD path), the module writes one line
 // for each request the game sends that comes back with an error, and for each request to open, create or extend save
@@ -761,6 +1147,7 @@ static Service log_file;
 static s64 log_at;
 static u32 log_lines;
 static int log_on;
+static int logging(void) { return log_on; }
 static u8 log_lock;
 static char log_text[640];
 static struct {
@@ -1023,6 +1410,7 @@ __attribute__((visibility("hidden"))) void standinSvc(u64* r, u32 n) {
         if (logging) logPre(&pre, tls(), 0x100);
         if (STOOD_HANDLE(h)) r[0] = standinAnswer(tls(), h);
         else if (savesTry(tls(), 0x100, h, 0, &saved)) r[0] = saved;
+        else if (aocTry(tls(), 0x100, h, 0, &saved)) r[0] = saved;
         else if (cacheCreateTry(tls(), 0x100, 0, &saved)) r[0] = saved;
         else r[0] = sendReal(tls(), 0x100, h, 0);
         if (logging) logPost(&pre, h, (u32)r[0], tls());
@@ -1037,6 +1425,7 @@ __attribute__((visibility("hidden"))) void standinSvc(u64* r, u32 n) {
         if (logging) logPre(&pre, m, r[1]);
         if (STOOD_HANDLE(h)) r[0] = standinAnswer(m, h);
         else if (r[1] >= 0x100 && savesTry(m, r[1], h, 1, &saved)) r[0] = saved;
+        else if (r[1] >= 0x100 && aocTry(m, r[1], h, 1, &saved)) r[0] = saved;
         else if (r[1] >= 0x100 && cacheCreateTry(m, r[1], 1, &saved)) r[0] = saved;
         else r[0] = sendReal(m, r[1], h, 1);
         if (logging) logPost(&pre, h, (u32)r[0], m);
@@ -1050,6 +1439,11 @@ __attribute__((visibility("hidden"))) void standinSvc(u64* r, u32 n) {
                 if (save_slots[at].kind == SaveFs) save_slots[at].kind = SaveFree;
                 saveGive();
             }
+            r[0] = 0;
+            return;
+        }
+        if (AOC_HANDLE(r[0])) {  // a storage of the module's closed (add-on content)
+            aocClose((u32)r[0] & 0xFFFF);
             r[0] = 0;
             return;
         }
@@ -1318,6 +1712,19 @@ static void logLineHex(const char* text, u32 value) {
     logWrite(at);
     logGive();
 }
+/// A line with four 64-bit values (hex, spaced).
+static void logLineHex4(const char* text, u64 a, u64 b, u64 c, u64 d) {
+    if (!log_on) return;
+    logTake();
+    u32 at = logPut(0, text);
+    const u64 v[4] = {a, b, c, d};
+    for (u32 k = 0; k < 4; k++) {
+        at = logHex(at, (u32)(v[k] >> 32), 8), at = logHex(at, (u32)v[k], 8);
+        log_text[at++] = k < 3 ? ' ' : '\n';
+    }
+    logWrite(at);
+    logGive();
+}
 /// The logo ended for the game when the title's program ends it (standinLogo.mode 1) and the game doesn't: the SDK's
 /// FinishStartupLogo, once the SDK's applet is up (appletOE taken).
 #define SM_OUT_OF_SESSIONS 0x615u
@@ -1343,13 +1750,15 @@ static void logoEnd(void) {
     logLine("startup logo: the title's program ends it, the game doesn't: ended for it (the SDK's FinishStartupLogo)");
 }
 
-/// The SD card opened, when the installing tool set the saves' folder (they are then served from it) or the log's file.
+/// The SD card opened, when the installing tool set the saves' folder (they are then served from it), the log's file or the
+/// add-on content's folder.
 static void savesOpen(void) {
-    const int saves = standinSaves.dir[0] != 0, log = standinLog.path[0] != 0;
-    if (!saves && !log) return;
+    const int saves = standinSaves.dir[0] != 0, log = standinLog.path[0] != 0, aoc = aocCount() != 0;
+    if (!saves && !log && !aoc) return;
     if (saves) save_state = 2;
     const Handle sd = sdOpen();
     if (sd == INVALID_HANDLE) return;
+    card_sd = sd;
     if (log) logOpen(sd);
     if (!saves) return;
     save_sd = sd;
@@ -1628,7 +2037,10 @@ __attribute__((visibility("hidden"))) void standinInit(void) {
         logLine(save_state == 1 ? "saves: served from the card" : save_state == 2 ? "saves: the card wasn't reached" : "saves: not served by the module");
         logLine(save_temp[0] ? "temporary storage: served from the card (lfs-temporary, emptied at this start)" : "temporary storage: not served");
         logLine(save_cache[0] ? "cache storage: served from the card (lfs-cache/<index>); CreateCacheStorage answered here" : "cache storage: not served");
+        if (aocOn() && !aocCount()) logLine("add-on content: turned off for this game: the game is told it has none");
+        else if (aocOn()) logLineHex(card_sd ? "add-on content on the card: " : "add-on content on the card, and the card wasn't reached: ", aocCount());
     }
+    if (patched) aocReconnect();
     logoEnd();
 #ifdef STANDIN_SDPROBE
     sdProbe();

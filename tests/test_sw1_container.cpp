@@ -108,6 +108,88 @@ std::vector<uint8_t> make_synthetic_control_nca(const uint8_t header_key[32], co
     return nca;
 }
 
+// A DLC's data NCA (PublicData, content type 5): one RomFS section of `data` (whole 0x200 blocks), CTR-encrypted.
+std::vector<uint8_t> make_synthetic_aoc_nca(const uint8_t header_key[32], const uint8_t kak0[16], uint64_t aoc_id,
+                                            std::vector<uint8_t> data) {
+    const uint8_t body_key[16] = {9,8,7,6,5,4,3,2,1,0,1,2,3,4,5,6};
+    const size_t size = data.size();
+    data.resize((data.size() + 0x1FF) & ~size_t(0x1FF), 0);
+    std::vector<uint8_t> nca(0xC00 + data.size(), 0);
+    std::memcpy(nca.data() + 0x200, "NCA3", 4);
+    nca[0x205] = 5;
+    wr64(nca.data() + 0x210, aoc_id);
+    wr32(nca.data() + 0x240, 6);
+    wr32(nca.data() + 0x244, uint32_t((0xC00 + data.size()) / 0x200));
+    aes128_ecb_encrypt_block(kak0, body_key, nca.data() + 0x320);
+    uint8_t* fsh = nca.data() + 0x400;
+    fsh[2] = 0, fsh[4] = 3;
+    std::memcpy(fsh + 0x08, "IVFC", 4);
+    wr64(fsh + 0x90, 0), wr64(fsh + 0x98, size);
+    const uint8_t upper_ctr[8] = {0x55,0x66,0x77,0x88,0x00,0x00,0x00,0x02};
+    std::memcpy(fsh + 0x140, upper_ctr, 8);
+    uint8_t iv[16]{};
+    for (int i = 0; i < 8; ++i) iv[i] = upper_ctr[7 - i];
+    const uint64_t blk = 0xC00 >> 4;
+    for (int i = 0; i < 8; ++i) iv[8 + i] = uint8_t(blk >> (56 - i * 8));
+    aes128_ctr_crypt(body_key, iv, data.data(), data.size());
+    std::memcpy(nca.data() + 0xC00, data.data(), data.size());
+    aes128_xts_encrypt(header_key, 0, nca.data(), 0xC00);
+    return nca;
+}
+
+// A meta NCA (content type 1) of the title tid: a PFS0 section holding "<tid>.cnmt" with its id and version.
+std::vector<uint8_t> make_synthetic_meta_nca(const uint8_t header_key[32], const uint8_t kak0[16], uint64_t tid, uint32_t version) {
+    const uint8_t body_key[16] = {3,1,4,1,5,9,2,6,5,3,5,8,9,7,9,3};
+    std::vector<uint8_t> cnmt(0x20, 0);
+    wr64(cnmt.data(), tid), wr32(cnmt.data() + 8, version);
+    const std::string name = "Application_0000000000000000.cnmt";
+    const size_t str_sz = (name.size() + 1 + 15) & ~size_t(15);
+    std::vector<uint8_t> pfs(0x10 + 0x18 + str_sz + cnmt.size(), 0);
+    std::memcpy(pfs.data(), "PFS0", 4);
+    wr32(pfs.data() + 4, 1), wr32(pfs.data() + 8, uint32_t(str_sz));
+    wr64(pfs.data() + 0x10, 0), wr64(pfs.data() + 0x18, cnmt.size()), wr32(pfs.data() + 0x20, 0);
+    std::memcpy(pfs.data() + 0x28, name.data(), name.size());
+    std::memcpy(pfs.data() + 0x28 + str_sz, cnmt.data(), cnmt.size());
+    const size_t size = pfs.size();
+    pfs.resize((pfs.size() + 0x1FF) & ~size_t(0x1FF), 0);
+    std::vector<uint8_t> nca(0xC00 + pfs.size(), 0);
+    std::memcpy(nca.data() + 0x200, "NCA3", 4);
+    nca[0x205] = 1;
+    wr64(nca.data() + 0x210, tid);
+    wr32(nca.data() + 0x240, 6);
+    wr32(nca.data() + 0x244, uint32_t((0xC00 + pfs.size()) / 0x200));
+    aes128_ecb_encrypt_block(kak0, body_key, nca.data() + 0x320);
+    uint8_t* fsh = nca.data() + 0x400;
+    fsh[2] = 1, fsh[4] = 3;
+    wr64(fsh + 0x40, 0), wr64(fsh + 0x48, size);
+    const uint8_t upper_ctr[8] = {0x12,0x34,0x56,0x78,0x00,0x00,0x00,0x01};
+    std::memcpy(fsh + 0x140, upper_ctr, 8);
+    uint8_t iv[16]{};
+    for (int i = 0; i < 8; ++i) iv[i] = upper_ctr[7 - i];
+    const uint64_t blk = 0xC00 >> 4;
+    for (int i = 0; i < 8; ++i) iv[8 + i] = uint8_t(blk >> (56 - i * 8));
+    aes128_ctr_crypt(body_key, iv, pfs.data(), pfs.size());
+    std::memcpy(nca.data() + 0xC00, pfs.data(), pfs.size());
+    aes128_xts_encrypt(header_key, 0, nca.data(), 0xC00);
+    return nca;
+}
+
+// A PFS0 of two files.
+std::vector<uint8_t> wrap_pfs0_two(const std::string& a, const std::vector<uint8_t>& da, const std::string& b,
+                                   const std::vector<uint8_t>& db) {
+    const size_t str_sz = (a.size() + 1 + b.size() + 1 + 15) & ~size_t(15);
+    std::vector<uint8_t> out(0x10 + 2 * 0x18 + str_sz + da.size() + db.size(), 0);
+    std::memcpy(out.data(), "PFS0", 4);
+    wr32(out.data() + 4, 2), wr32(out.data() + 8, uint32_t(str_sz));
+    wr64(out.data() + 0x10, 0), wr64(out.data() + 0x18, da.size()), wr32(out.data() + 0x20, 0);
+    wr64(out.data() + 0x28, da.size()), wr64(out.data() + 0x30, db.size()), wr32(out.data() + 0x38, uint32_t(a.size() + 1));
+    std::memcpy(out.data() + 0x40, a.data(), a.size());
+    std::memcpy(out.data() + 0x40 + a.size() + 1, b.data(), b.size());
+    std::memcpy(out.data() + 0x40 + str_sz, da.data(), da.size());
+    std::memcpy(out.data() + 0x40 + str_sz + da.size(), db.data(), db.size());
+    return out;
+}
+
 std::vector<uint8_t> wrap_pfs0(const std::string& name, const std::vector<uint8_t>& blob) {
     size_t str_sz = (name.size() + 1 + 15) & ~size_t(15);
     std::vector<uint8_t> out(0x10 + 0x18 + str_sz + blob.size(), 0);
@@ -257,6 +339,54 @@ int main(int argc, char** argv) {
         assert(!fs::exists(root / "parted" / "many" / "64"));
     }
 
-    std::cout << "PASS: AES-128 NIST vector, prod.keys, single/split NSP, XCI, Control NCA NACP+icon, Switch 1/2 classification, FAT32 romfs.bin parts\n";
+    // 8) DLC: its data NCA's RomFS written as a folder of parts with a marker, its index given; not again for the same NCA;
+    // another game's refused; NCZ refused
+    {
+        const uint64_t app = 0x0100123456780000ull;
+        std::vector<uint8_t> romfs(2600);
+        for (size_t i = 0; i < romfs.size(); ++i) romfs[i] = uint8_t(i * 11 + 1);
+        wr64(romfs.data(), 0x50);  // (a RomFS header's first word)
+        const auto aoc_nca = make_synthetic_aoc_nca(hkey, kak0, app + 0x1000 + 2, romfs);
+        const auto aoc_nsp = wrap_pfs0("0123456789abcdef0123456789abcdef.nca", aoc_nca);
+        const fs::path aoc_path = root / "dlc.nsp";
+        write_bytes(aoc_path, aoc_nsp.data(), aoc_nsp.size());
+        Sw1Metadata dm;
+        assert(read_sw1_metadata(Input(aoc_path), keys, dm, err) && dm.is_dlc && aoc_application_of(dm.title_id) == app);
+        const fs::path aoc_dir = root / "aoc";
+        uint32_t index = 0;
+        std::string aerr;
+        assert(extract_aoc_for_layered(Input(aoc_path), keys, aoc_dir, app, index, nullptr, aerr, 1024));
+        assert(index == 2 && fs::is_directory(aoc_dir / "0002") && fs::exists(aoc_dir / "0002" / ".ok"));
+        assert(fs::file_size(aoc_dir / "0002" / "00") == 1024 && fs::file_size(aoc_dir / "0002" / "02") == 552);
+        std::vector<uint8_t> back;
+        for (const char* part : {"00", "01", "02"}) {
+            std::ifstream f(aoc_dir / "0002" / part, std::ios::binary);
+            back.insert(back.end(), std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+        }
+        assert(back == romfs);
+        const auto stamp = fs::last_write_time(aoc_dir / "0002" / "00");
+        assert(extract_aoc_for_layered(Input(aoc_path), keys, aoc_dir, app, index, nullptr, aerr, 1024) && index == 2);
+        assert(fs::last_write_time(aoc_dir / "0002" / "00") == stamp);  // (already extracted: not written again)
+        assert(!extract_aoc_for_layered(Input(aoc_path), keys, aoc_dir, 0x0100999999990000ull, index, nullptr, aerr, 1024));
+        assert(aerr == "Este DLC é de outro jogo");
+        AocIdentity id;  // its identity, without extracting: no meta NCA, no version
+        assert(read_aoc_identity(Input(aoc_path), keys, app, id, aerr) && id.index == 2 &&
+               id.nca == "0123456789abcdef0123456789abcdef.nca" && id.version == 0);
+        const auto meta_nca = make_synthetic_meta_nca(hkey, kak0, app + 0x1000 + 2, 0x20000);
+        const auto with_meta = wrap_pfs0_two("0123456789abcdef0123456789abcdef.nca", aoc_nca, "fedcba9876543210fedcba9876543210.cnmt.nca", meta_nca);
+        write_bytes(root / "dlc-v2.nsp", with_meta.data(), with_meta.size());
+        assert(read_aoc_identity(Input(root / "dlc-v2.nsp"), keys, app, id, aerr) && id.index == 2 && id.version == 0x20000);
+        const auto other_meta = make_synthetic_meta_nca(hkey, kak0, app + 0x1000 + 3, 0x30000);  // (another DLC's meta: not its version)
+        const auto mismatched = wrap_pfs0_two("0123456789abcdef0123456789abcdef.nca", aoc_nca, "fedcba9876543210fedcba9876543210.cnmt.nca", other_meta);
+        write_bytes(root / "dlc-x.nsp", mismatched.data(), mismatched.size());
+        assert(read_aoc_identity(Input(root / "dlc-x.nsp"), keys, app, id, aerr) && id.version == 0);
+        assert(!read_aoc_identity(Input(aoc_path), keys, 0x0100999999990000ull, id, aerr) && aerr == "Este DLC é de outro jogo");
+        const auto ncz_nsp = wrap_pfs0("0123456789abcdef0123456789abcdef.ncz", aoc_nca);
+        write_bytes(root / "dlc.nsz", ncz_nsp.data(), ncz_nsp.size());
+        assert(!extract_aoc_for_layered(Input(root / "dlc.nsz"), keys, root / "aoc2", app, index, nullptr, aerr, 1024));
+        assert(!fs::exists(root / "aoc2" / "0002"));
+    }
+
+    std::cout << "PASS: AES-128 NIST vector, prod.keys, single/split NSP, XCI, Control NCA NACP+icon, Switch 1/2 classification, FAT32 romfs.bin parts, DLC parts\n";
     return 0;
 }
