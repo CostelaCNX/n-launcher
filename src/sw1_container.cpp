@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <memory>
 #include <sstream>
@@ -17,7 +18,10 @@
 #include <mutex>
 #include <switch.h>
 #include <zstd.h>
+#else
+#define NX2_LZ4B_NO_SPINLOCK
 #endif
+#include "nx2link/lz4b.h"
 
 namespace nx2link {
 namespace {
@@ -1046,6 +1050,121 @@ struct BktrPatch {
     }
 };
 
+// The NCA compression layer (a RomFS section's header at 0x178: the table's offset and size, then a bucket-tree header,
+// "BKTR"): the section's level of data (after its hash levels, a BKTR update's once patched) holds the RomFS as blocks,
+// each stored as it is, as zeros or LZ4-compressed, listed in a bucket table at the end of that level. The RomFS is the
+// blocks' bytes in order, larger than the level. Without it, the level's own bytes are the RomFS.
+struct CompressionLayer {
+    using LevelReader = std::function<bool(uint64_t pos, uint8_t* dst, size_t n)>;
+    struct Block { uint64_t virt, phys; uint8_t type; uint32_t size; };
+    uint64_t virtual_size{};
+    std::vector<Block> blocks;
+
+    static bool present(const uint8_t* fsh) {
+        return rd64(fsh + 0x180) != 0 && std::memcmp(fsh + 0x188, "BKTR", 4) == 0;
+    }
+
+    bool load(const LevelReader& read_level, const uint8_t* fsh, std::string& error) {
+        const uint64_t at = rd64(fsh + 0x178), size = rd64(fsh + 0x180);
+        if (size < 0x4000 + 0x10 || size > (64u << 20)) { error = "Tabela de compressão da RomFS inválida"; return false; }
+        std::vector<uint8_t> t(static_cast<size_t>(size));
+        if (!read_level(at, t.data(), t.size())) { error = "Falha ao ler a tabela de compressão da RomFS"; return false; }
+        const uint32_t sets = rd32(t.data() + 4);
+        virtual_size = rd64(t.data() + 8);
+        blocks.clear();
+        for (uint32_t s = 0; s < sets; ++s) {
+            const size_t set = size_t(0x4000) * (s + 1);
+            if (set + 0x10 > t.size()) { error = "Tabela de compressão da RomFS truncada"; return false; }
+            const uint32_t count = rd32(t.data() + set + 4);
+            for (uint32_t k = 0; k < count; ++k) {
+                const uint8_t* e = t.data() + set + 0x10 + size_t(k) * 0x18;
+                if (e + 0x18 > t.data() + t.size()) { error = "Tabela de compressão da RomFS truncada"; return false; }
+                blocks.push_back({rd64(e), rd64(e + 8), e[16], rd32(e + 20)});
+            }
+        }
+        if (blocks.empty()) { error = "Tabela de compressão da RomFS vazia"; return false; }
+        for (size_t k = 0; k < blocks.size(); ++k) {
+            const uint64_t end = k + 1 < blocks.size() ? blocks[k + 1].virt : virtual_size;
+            const uint8_t type = blocks[k].type;
+            if ((k == 0 ? blocks[k].virt != 0 : blocks[k].virt <= blocks[k - 1].virt) || end <= blocks[k].virt ||
+                (type != 0 && type != 1 && type != 3) || (type == 3 && (end - blocks[k].virt > (1u << 20) || !blocks[k].size))) {
+                error = "Bloco de compressão da RomFS inválido ou de tipo não suportado";
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // The RomFS, [0, virtual_size), into out; `advanced` is told each part's size once written.
+    bool write(const LevelReader& read_level, PartedFile& out, std::vector<uint8_t>& buf,
+               const std::function<void(uint64_t)>& advanced, std::string& error) const {
+        std::vector<uint8_t> packed, unpacked;
+        for (size_t k = 0; k < blocks.size(); ++k) {
+            const Block& b = blocks[k];
+            const uint64_t length = (k + 1 < blocks.size() ? blocks[k + 1].virt : virtual_size) - b.virt;
+            if (b.type == 3) {
+                packed.resize(b.size), unpacked.resize(static_cast<size_t>(length));
+                if (!read_level(b.phys, packed.data(), packed.size())) { error = "Falha ao ler bloco comprimido da RomFS"; return false; }
+                if (nx2_lz4_decompress_safe(packed.data(), packed.size(), unpacked.data(), unpacked.size()) != 0) {
+                    error = "Bloco LZ4 da RomFS corrompido";
+                    return false;
+                }
+                if (!out.write(unpacked.data(), unpacked.size())) { error = "Falha ao gravar romfs.bin (cartão cheio?)"; return false; }
+                advanced(length);
+                continue;
+            }
+            for (uint64_t done = 0; done < length;) {
+                const size_t take = static_cast<size_t>(std::min<uint64_t>(buf.size(), length - done));
+                if (b.type == 1) std::memset(buf.data(), 0, take);
+                else if (!read_level(b.phys + done, buf.data(), take)) { error = "Falha ao ler a RomFS"; return false; }
+                if (!out.write(buf.data(), take)) { error = "Falha ao gravar romfs.bin (cartão cheio?)"; return false; }
+                done += take;
+                advanced(take);
+            }
+        }
+        return true;
+    }
+};
+
+// A RomFS level (its section's data after the hash levels, `size` bytes) written as romfs.bin, through the compression
+// layer when its section has one; in parts when the card can't hold it as one file (label_parts then), or always in parts
+// of forced_part bytes when given. done_bytes advances by the level's size in all.
+bool write_romfs_level(const CompressionLayer::LevelReader& read_level, uint64_t size, const uint8_t* fsh,
+                       const std::filesystem::path& dst, std::vector<uint8_t>& buf, uint64_t& done_bytes, uint64_t total_bytes,
+                       uint64_t& last_report_bytes, const Sw1Progress& progress, const std::string& label_whole,
+                       const std::string& label_parts, std::string& error, uint64_t forced_part = 0) {
+    CompressionLayer layer;
+    const bool compressed = CompressionLayer::present(fsh);
+    if (compressed && !layer.load(read_level, fsh, error)) return false;
+    const uint64_t start = done_bytes, written_total = compressed ? layer.virtual_size : size;
+    const uint64_t part_size = forced_part ? forced_part : parted_size_for(dst, written_total);
+    const std::string& label = part_size ? label_parts : label_whole;
+    if (progress && total_bytes > 0) progress(fmt_progress(label, done_bytes, total_bytes, 0), std::min(1.0, double(done_bytes) / double(total_bytes)));
+    PartedFile out;
+    if (!out.open(dst, part_size)) { error = "Falha ao criar romfs.bin"; return false; }
+    uint64_t written = 0;
+    const auto advanced = [&](uint64_t n) {
+        written += n;
+        done_bytes = start + (written_total ? uint64_t(double(written) / double(written_total) * double(size)) : 0);
+        if (progress && total_bytes > 0 && (done_bytes - last_report_bytes >= (4u << 20) || written >= written_total)) {
+            last_report_bytes = done_bytes;
+            progress(fmt_progress(label, done_bytes, total_bytes, 0), std::min(1.0, double(done_bytes) / double(total_bytes)));
+        }
+    };
+    bool ok = true;
+    if (compressed) ok = layer.write(read_level, out, buf, advanced, error);
+    else
+        for (uint64_t pos = 0; ok && pos < size;) {
+            const size_t take = static_cast<size_t>(std::min<uint64_t>(buf.size(), size - pos));
+            if (!read_level(pos, buf.data(), take)) { error = "Falha ao ler a RomFS"; ok = false; break; }
+            if (!out.write(buf.data(), take)) { error = "Falha ao gravar romfs.bin (cartão cheio?)"; ok = false; break; }
+            pos += take;
+            advanced(take);
+        }
+    if (!out.close() && ok) { error = "Falha ao fechar romfs.bin"; ok = false; }
+    return ok;
+}
+
 bool parse_container_entries(const Input& input, std::vector<Entry>& entries, std::string& error) {
     entries.clear();
     if (input.size() < 0x200) { error = "Arquivo muito pequeno"; return false; }
@@ -1559,6 +1678,11 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
         if (prog_is_ncz && !has_upd) {
 #ifdef __SWITCH2__
             if (exefs_size > (256u << 20)) { error = "ExeFS muito grande para NCZ"; fs::remove_all(stage, ec); return false; }
+            if (romfs_sec >= 0 && CompressionLayer::present(prog_hdr + 0x400 + romfs_sec * 0x200)) {
+                error = "RomFS com compressão de NCA em NSZ ainda não é suportada: use o NSP do jogo";
+                fs::remove_all(stage, ec);
+                return false;
+            }
             const fs::path romfs_bin = stage / "romfs.bin";
             PartedFile romfs_file;
             PartedFile* romfs_out = nullptr;
@@ -1711,7 +1835,6 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
         if (has_upd && upd_romfs_sec >= 0 && upd_romfs_size >= 0x50 && upd_is_bktr) {
             if (romfs_sec < 0) { error = "Update BKTR exige RomFS do jogo base"; fs::remove_all(stage, ec); return false; }
             const fs::path romfs_bin = stage / "romfs.bin";
-            const uint64_t part_size = parted_size_for(romfs_bin, upd_romfs_size);
             CachedReader& br = use_base_tmp ? *base_tmp_r : reader;
             const uint64_t b_nca = use_base_tmp ? 0 : prog_entry.offset;
             const uint64_t b_sec = use_base_tmp ? 0 : romfs_sec_base;
@@ -1730,57 +1853,41 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
                 return false;
             }
             info.romfs_is_dir = false;
-            const char* label = part_size ? "Aplicando Update (RomFS em partes, FAT32)" : "Aplicando Update (RomFS)";
-            if (progress) progress(fmt_progress(label, done_bytes, total_bytes, 0), double(done_bytes) / double(total_bytes));
-            PartedFile out;
-            if (!out.open(romfs_bin, part_size)) { error = "Falha ao criar romfs.bin"; fs::remove_all(stage, ec); return false; }
-            uint64_t pos = 0;
-            while (pos < upd_romfs_size) {
-                const size_t take = static_cast<size_t>(std::min<uint64_t>(buf.size(), upd_romfs_size - pos));
-                if (!bktr.read(upd_romfs_rel_off + pos, buf.data(), take,
-                               br, b_nca, b_sec, body_key, base_rctr, b_enc,
-                               ur, u_nca, u_sec, upd_key, upd_rctr, u_enc, tmp)) {
-                    out.close();
-                    error = "Falha ao ler trecho BKTR do update";
-                    fs::remove_all(stage, ec);
-                    return false;
-                }
-                if (!out.write(buf.data(), take)) {
-                    out.close();
-                    error = "Falha ao gravar romfs.bin (cartão cheio?)";
-                    fs::remove_all(stage, ec);
-                    return false;
-                }
-                pos += take;
-                done_bytes += take;
-                if (progress && total_bytes > 0 && (done_bytes - last_report_bytes >= (4u << 20) || done_bytes >= total_bytes)) {
-                    last_report_bytes = done_bytes;
-                    progress(fmt_progress(label, done_bytes, total_bytes, 0), double(done_bytes) / double(total_bytes));
-                }
+            const auto read_level = [&](uint64_t pos, uint8_t* dst, size_t n) {
+                return bktr.read(upd_romfs_rel_off + pos, dst, n, br, b_nca, b_sec, body_key, base_rctr, b_enc,
+                                 ur, u_nca, u_sec, upd_key, upd_rctr, u_enc, tmp);
+            };
+            if (!write_romfs_level(read_level, upd_romfs_size, upd_fsh, romfs_bin, buf, done_bytes, total_bytes, last_report_bytes,
+                                   progress, "Aplicando Update (RomFS)", "Aplicando Update (RomFS em partes, FAT32)", error)) {
+                fs::remove_all(stage, ec);
+                return false;
             }
-            if (!out.close()) { error = "Falha ao fechar romfs.bin"; fs::remove_all(stage, ec); return false; }
         } else if (has_upd && upd_romfs_sec >= 0 && upd_romfs_size >= 0x50 && !upd_is_bktr) {
             CachedReader& ur = use_upd_tmp ? *upd_tmp_r : upd_raw_r;
             const uint64_t u_nca = use_upd_tmp ? 0 : upd_entry.offset;
             const uint64_t u_sec = use_upd_tmp ? 0 : upd_romfs_sec_base;
             const bool u_enc = use_upd_tmp ? false : upd_romfs_enc;
-            const uint8_t* upd_rctr = upd_hdr + 0x400 + upd_romfs_sec * 0x200 + 0x140;
+            const uint8_t* upd_fsh = upd_hdr + 0x400 + upd_romfs_sec * 0x200;
+            const uint8_t* upd_rctr = upd_fsh + 0x140;
             const fs::path romfs_bin = stage / "romfs.bin";
-            const uint64_t part_size = parted_size_for(romfs_bin, upd_romfs_size);
             info.romfs_is_dir = false;
-            if (!stream_ctr_to_file(ur, u_nca, u_sec + upd_romfs_rel_off, upd_romfs_size,
-                                    upd_key, upd_rctr, romfs_bin, buf, tmp, done_bytes, total_bytes, files_done, false,
-                                    last_report_bytes, progress, part_size ? "Extraindo RomFS (Update, em partes, FAT32)" : "Extraindo RomFS (Update)",
-                                    error, u_enc, part_size)) {
+            const auto read_level = [&](uint64_t pos, uint8_t* dst, size_t n) {
+                read_ctr_cached(ur, u_nca, u_sec + upd_romfs_rel_off + pos, upd_key, upd_rctr, dst, n, tmp, u_enc);
+                return true;
+            };
+            if (!write_romfs_level(read_level, upd_romfs_size, upd_fsh, romfs_bin, buf, done_bytes, total_bytes, last_report_bytes,
+                                   progress, "Extraindo RomFS (Update)", "Extraindo RomFS (Update, em partes, FAT32)", error)) {
                 fs::remove_all(stage, ec);
                 return false;
             }
         } else if (romfs_sec >= 0 && romfs_size >= 0x50) {
-            const uint8_t* romfs_ctr = prog_hdr + 0x400 + romfs_sec * 0x200 + 0x140;
+            const uint8_t* romfs_fsh = prog_hdr + 0x400 + romfs_sec * 0x200;
+            const uint8_t* romfs_ctr = romfs_fsh + 0x140;
             const fs::path romfs_bin = stage / "romfs.bin";
             const uint64_t part_size = parted_size_for(romfs_bin, romfs_size);
             bool loose = false;
-            if (part_size) {
+            // (a compressed RomFS's tables and files are read only through its layer: always romfs.bin)
+            if (part_size && !CompressionLayer::present(romfs_fsh)) {
                 // FAT32: loose romfs/ files (any kaiHEN) when each of them fits on the card; else romfs.bin in parts
                 // (kaiHEN 20261201+), as one file of 4 GiB or more can't be stored loose either.
                 uint8_t rhead[0x50]{};
@@ -1811,12 +1918,13 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
                 }
             }
             if (!loose) {
-                const char* label = part_size ? "Extraindo RomFS (em partes, FAT32)" : "Extraindo RomFS";
                 info.romfs_is_dir = false;
-                if (progress) progress(fmt_progress(label, done_bytes, total_bytes, 0), double(done_bytes) / double(total_bytes));
-                if (!stream_ctr_to_file(reader, prog_entry.offset, romfs_off, romfs_size, body_key, romfs_ctr,
-                                        romfs_bin, buf, tmp, done_bytes, total_bytes, files_done, false,
-                                        last_report_bytes, progress, label, error, romfs_enc, part_size)) {
+                const auto read_level = [&](uint64_t pos, uint8_t* dst, size_t n) {
+                    read_ctr_cached(reader, prog_entry.offset, romfs_off + pos, body_key, romfs_ctr, dst, n, tmp, romfs_enc);
+                    return true;
+                };
+                if (!write_romfs_level(read_level, romfs_size, romfs_fsh, romfs_bin, buf, done_bytes, total_bytes, last_report_bytes,
+                                       progress, "Extraindo RomFS", "Extraindo RomFS (em partes, FAT32)", error)) {
                     fs::remove_all(stage, ec);
                     return false;
                 }
@@ -1998,13 +2106,15 @@ bool extract_aoc_for_layered(const Input& input, const KeySet& keys, const std::
         CachedReader reader(input);
         std::vector<uint8_t> buf(4u << 20), tmp((4u << 20) + 32);
         uint64_t done = 0, last = 0;
-        uint32_t files = 0;
-        const uint8_t* ctr = hdr + 0x400 + sec * 0x200 + 0x140;
-        const char* label = "Extraindo DLC";
-        if (progress) progress(fmt_progress(label, 0, romfs_size, 0), 0.0);
-        // (always a folder of parts, whatever the card: one layout for the module to read)
-        if (!stream_ctr_to_file(reader, data_entry.offset, romfs_off, romfs_size, key, ctr, dir, buf, tmp, done, romfs_size, files,
-                                false, last, progress, label, error, enc, part_size)) {
+        const uint8_t* fsh = hdr + 0x400 + sec * 0x200;
+        const auto read_level = [&](uint64_t pos, uint8_t* dst, size_t n) {
+            read_ctr_cached(reader, data_entry.offset, romfs_off + pos, key, fsh + 0x140, dst, n, tmp, enc);
+            return true;
+        };
+        // (always a folder of parts, whatever the card: one layout for the module to read; through the NCA's compression
+        // layer when it has one)
+        if (!write_romfs_level(read_level, romfs_size, fsh, dir, buf, done, romfs_size, last, progress, "Extraindo DLC",
+                               "Extraindo DLC", error, part_size)) {
             fs::remove_all(dir, ec);
             return false;
         }

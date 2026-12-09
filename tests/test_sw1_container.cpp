@@ -110,7 +110,7 @@ std::vector<uint8_t> make_synthetic_control_nca(const uint8_t header_key[32], co
 
 // A DLC's data NCA (PublicData, content type 5): one RomFS section of `data` (whole 0x200 blocks), CTR-encrypted.
 std::vector<uint8_t> make_synthetic_aoc_nca(const uint8_t header_key[32], const uint8_t kak0[16], uint64_t aoc_id,
-                                            std::vector<uint8_t> data) {
+                                            std::vector<uint8_t> data, const uint8_t* compression = nullptr) {
     const uint8_t body_key[16] = {9,8,7,6,5,4,3,2,1,0,1,2,3,4,5,6};
     const size_t size = data.size();
     data.resize((data.size() + 0x1FF) & ~size_t(0x1FF), 0);
@@ -125,6 +125,7 @@ std::vector<uint8_t> make_synthetic_aoc_nca(const uint8_t header_key[32], const 
     fsh[2] = 0, fsh[4] = 3;
     std::memcpy(fsh + 0x08, "IVFC", 4);
     wr64(fsh + 0x90, 0), wr64(fsh + 0x98, size);
+    if (compression) std::memcpy(fsh + 0x178, compression, 0x20);  // (its compression layer: table offset, size, BKTR header)
     const uint8_t upper_ctr[8] = {0x55,0x66,0x77,0x88,0x00,0x00,0x00,0x02};
     std::memcpy(fsh + 0x140, upper_ctr, 8);
     uint8_t iv[16]{};
@@ -381,12 +382,47 @@ int main(int argc, char** argv) {
         write_bytes(root / "dlc-x.nsp", mismatched.data(), mismatched.size());
         assert(read_aoc_identity(Input(root / "dlc-x.nsp"), keys, app, id, aerr) && id.version == 0);
         assert(!read_aoc_identity(Input(aoc_path), keys, 0x0100999999990000ull, id, aerr) && aerr == "Este DLC é de outro jogo");
+        {  // a DLC whose RomFS level is compressed (the NCA compression layer): stored, LZ4 and zero blocks, the table at its end
+            std::vector<uint8_t> level(0x200, 0);
+            for (int i = 0; i < 0x40; ++i) level[i] = uint8_t(0xA0 + i);  // block 0, stored: 0x40 bytes
+            // block 1, LZ4: literals "ABCD", a match 4 back of 16 bytes, then the last literals "EFGHI" (25 bytes out)
+            const uint8_t lz4[] = {0x4C, 'A', 'B', 'C', 'D', 0x04, 0x00, 0x50, 'E', 'F', 'G', 'H', 'I'};
+            std::memcpy(level.data() + 0x40, lz4, sizeof lz4);
+            const uint64_t table_at = 0x200, virtual_size = 0x80;
+            std::vector<uint8_t> table(0x8000, 0);
+            wr32(table.data() + 4, 1), wr64(table.data() + 8, virtual_size), wr64(table.data() + 0x10, 0);  // (its node: one set)
+            uint8_t* set = table.data() + 0x4000;
+            wr32(set + 4, 3), wr64(set + 8, virtual_size);
+            const uint64_t virt[3] = {0, 0x40, 0x59}, phys[3] = {0, 0x40, 0};
+            const uint8_t type[3] = {0, 3, 1};
+            const uint32_t stored[3] = {0xFFFFFFFFu, uint32_t(sizeof lz4), 0};
+            for (int k = 0; k < 3; ++k) {
+                uint8_t* e = set + 0x10 + k * 0x18;
+                wr64(e, virt[k]), wr64(e + 8, phys[k]), e[16] = type[k], wr32(e + 20, stored[k]);
+            }
+            level.insert(level.end(), table.begin(), table.end());
+            uint8_t info[0x20]{};
+            wr64(info, table_at), wr64(info + 8, table.size());
+            std::memcpy(info + 0x10, "BKTR", 4), wr32(info + 0x14, 1), wr32(info + 0x18, 3);
+            const auto packed_nca = make_synthetic_aoc_nca(hkey, kak0, app + 0x1000 + 5, level, info);
+            const auto packed_nsp = wrap_pfs0("00112233445566778899aabbccddeeff.nca", packed_nca);
+            write_bytes(root / "dlc-packed.nsp", packed_nsp.data(), packed_nsp.size());
+            assert(extract_aoc_for_layered(Input(root / "dlc-packed.nsp"), keys, aoc_dir, app, index, nullptr, aerr, 1024));
+            assert(index == 5);
+            std::ifstream f(aoc_dir / "0005" / "00", std::ios::binary);
+            const std::vector<uint8_t> got((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+            std::vector<uint8_t> want(level.begin(), level.begin() + 0x40);
+            const std::string text = "ABCDABCDABCDABCDABCDEFGHI";
+            want.insert(want.end(), text.begin(), text.end());
+            want.resize(virtual_size, 0);
+            assert(got == want);
+        }
         const auto ncz_nsp = wrap_pfs0("0123456789abcdef0123456789abcdef.ncz", aoc_nca);
         write_bytes(root / "dlc.nsz", ncz_nsp.data(), ncz_nsp.size());
         assert(!extract_aoc_for_layered(Input(root / "dlc.nsz"), keys, root / "aoc2", app, index, nullptr, aerr, 1024));
         assert(!fs::exists(root / "aoc2" / "0002"));
     }
 
-    std::cout << "PASS: AES-128 NIST vector, prod.keys, single/split NSP, XCI, Control NCA NACP+icon, Switch 1/2 classification, FAT32 romfs.bin parts, DLC parts\n";
+    std::cout << "PASS: AES-128 NIST vector, prod.keys, single/split NSP, XCI, Control NCA NACP+icon, Switch 1/2 classification, FAT32 romfs.bin parts, DLC parts, compressed RomFS level\n";
     return 0;
 }
