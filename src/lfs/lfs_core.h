@@ -547,8 +547,15 @@ static const char *standin_allowed(const char *allowed, const char *game, char *
 // title: the game's own id, told to the module with the folder: a save asked by another program's id isn't served from it.
 // log: a file on the card (or NULL) the module writes the game's failed requests and its save/storage requests to (N Launcher's
 // build of the module; one without the place for it logs nothing).
+// logo: the title's control data has its program end the startup logo itself (LogoHandling Manual): the module ends it for a
+// game that doesn't call nn::oe::FinishStartupLogo, else the logo stays over the game (N Launcher's build of the module).
+// aoc: the folder of the game's DLC on the card (or NULL): each one a folder named by its index (4 hex digits) with its data's
+// parts 00, 01, ... and a marker .ok, written last by the menu's extraction. Those found are written into the module, which
+// answers the game's add-on content service with them and serves their data from the card (N Launcher's build of the module).
+// aoc_off: the game's DLC turned off in the menu: the module is told the game's id and none, and answers that it has none.
 // Returns 0 when the module wasn't put in, 1 when it was, 2 when it was and it serves the saves from the card.
-static int standin_in(const char *at, const char *nso, const char *allowed, const char *saves, u64 title, const char *log) {
+static int standin_in(const char *at, const char *nso, const char *allowed, const char *saves, u64 title, const char *log,
+                      int logo, const char *aoc, int aoc_off) {
     static u8 m[0x10000];
     FILE *f = fopen(nso, "rb");
     if (!f) {
@@ -590,6 +597,56 @@ static int standin_in(const char *at, const char *nso, const char *allowed, cons
         break;
     }
     if (log && !logs) say("the service stand-in on the card has no place for a log (not N Launcher's build): nothing is logged\n");
+    // (the startup logo, after its own mark: a u32 mode, 1 when the title's program ends the logo itself)
+    static const char logo_magic[16] = "NX2STANDIN-LGO1";
+    int logo_set = 0;
+    for (size_t k = 0; k + 16 + 8 <= size; k++) {
+        if (memcmp(m + k, logo_magic, 16)) continue;
+        const u32 mode = logo ? 1 : 0;
+        memcpy(m + k + 16, &mode, 4), logo_set = 1;
+        break;
+    }
+    if (logo && !logo_set) say("the service stand-in on the card can't end the title's startup logo (not N Launcher's build)\n");
+    // (the DLC, after its own mark: the folder (0x200 bytes, without "sdmc:"), the game's id, how many, their indexes)
+    u16 aoc_index[64];
+    u32 aoc_count = 0;
+    DIR *aoc_dir = aoc && !aoc_off ? opendir(aoc) : NULL;
+    for (struct dirent *e; aoc_dir && (e = readdir(aoc_dir)) && aoc_count < 64;) {
+        u32 index = 0, digits = 0;
+        for (; e->d_name[digits] && digits < 5; digits++) {
+            const char c = e->d_name[digits];
+            const int v = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+            if (v < 0) break;
+            index = index << 4 | (u32)v;
+        }
+        if (digits != 4 || e->d_name[4] || !index || index > 0xFFF) continue;
+        char ok[400], first[400];
+        snprintf(ok, sizeof ok, "%s/%s/.ok", aoc, e->d_name), snprintf(first, sizeof first, "%s/%s/00", aoc, e->d_name);
+        if (exists(ok) && exists(first)) aoc_index[aoc_count++] = (u16)index;
+    }
+    if (aoc_dir) closedir(aoc_dir);
+    static const char aoc_magic[16] = "NX2STANDIN-AOC1";
+    int aoc_set = 0;
+    for (size_t k = 0; k + 0x2A0 <= size; k++) {
+        if (memcmp(m + k, aoc_magic, 16)) continue;
+        memset(m + k + 16, 0, 0x2A0 - 16);
+        const char *dir = aoc && !strncmp(aoc, "sdmc:", 5) ? aoc + 5 : aoc;
+        if (aoc_off) {
+            memcpy(m + k + 0x210, &title, 8);  // (and none)
+            aoc_set = 1;
+        } else if (aoc_count && dir && dir[0] == '/' && strlen(dir) < 0x1C0) {
+            memcpy(m + k + 16, dir, strlen(dir));
+            memcpy(m + k + 0x210, &title, 8), memcpy(m + k + 0x218, &aoc_count, 4);
+            memcpy(m + k + 0x220, aoc_index, 2 * aoc_count);
+            aoc_set = 1;
+        }
+        break;
+    }
+    if (aoc_off) say(aoc_set ? "DLC: turned off for this game: the stand-in tells it it has none\n"
+                             : "DLC: turned off, but the service stand-in on the card can't say so (not N Launcher's build)\n");
+    else if (aoc_count && !aoc_set) say("the service stand-in on the card can't serve DLC (not N Launcher's build): the game sees none\n");
+    else if (aoc_set) say("DLC: %u on the card (%s), served to the game by the stand-in; nothing is installed on the console\n",
+                          (unsigned)aoc_count, aoc);
     u32 count = 0;
     memset(list + 8, 0, 192 * 8);
     for (const char *c = allowed ? allowed : ""; *c && count < 192;) {

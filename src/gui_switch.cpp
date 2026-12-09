@@ -24,6 +24,9 @@ extern "C" { struct CpuWindow; CpuWindow* cpuwinGet(NWindow*); Result cpuwinWait
 #include <cstdio>
 #include <fstream>
 #include <vector>
+#include <algorithm>
+#include <cstdlib>
+#include <map>
 extern "C" const unsigned char nl_runtime_begin[],nl_runtime_end[];
 namespace {
 void remove_tree_horizon(const std::filesystem::path& p){
@@ -98,10 +101,55 @@ struct Job {
     Thread thread{};std::mutex lock;std::atomic<bool> done{},cancel{};
     nlauncher::Request request;std::string message,result;bool success{},automatic{},english{},beta{};std::atomic<float> fraction{-1};
     nx2link::UpdateManifest manifest;std::filesystem::path executable;bool newer{};
-    nx2link::Sw1ExtractInfo sw1_info{};std::string sw1_home,sw1_data,sw1_saves,sw1_name;
+    nx2link::Sw1ExtractInfo sw1_info{};std::string sw1_home,sw1_data,sw1_saves,sw1_name,sw1_aoc;
     void status(std::string s){std::lock_guard<std::mutex> guard(lock);message=std::move(s);}
     const char* tr(const char* pt,const char* en)const{return english?en:pt;}
 };
+// The game's DLC packages extracted into <its folder>/aoc: each one's data as a folder of parts, served to the game from the
+// card by the service stand-in; nothing is installed on the console. Of several packages of one DLC, the newest (its content
+// meta's version; when equal, the one already extracted). One that can't be used (another game's, compressed, unreadable) is
+// left out and named in the note returned; the game still starts.
+std::string extract_dlcs(Job& job,const nx2link::KeySet& keys,const std::string& tid,const std::vector<std::string>& dlcs){
+    const uint64_t app=std::strtoull(tid.c_str(),nullptr,16);
+    job.sw1_aoc=job.sw1_data+"/aoc";
+    const auto name_of=[](const std::string& p){const auto at=p.find_last_of('/');return at==std::string::npos?p:p.substr(at+1);};
+    const auto canceled=[&]{
+        if(job.cancel.load())throw std::runtime_error(job.tr("Extração cancelada. O arquivo original foi preservado.","Extraction canceled. The original file was preserved."));
+    };
+    const auto extracted_nca=[&](uint32_t index){
+        char name[8];std::snprintf(name,sizeof name,"%04x",unsigned(index));
+        std::ifstream ok(std::filesystem::u8path(job.sw1_aoc+"/"+name+"/.ok"),std::ios::binary);
+        std::string line;std::getline(ok,line);
+        return line.rfind("nca=",0)==0?line.substr(4):std::string{};
+    };
+    struct Pick{std::string path;nx2link::AocIdentity id;};
+    std::map<uint32_t,Pick> chosen;
+    std::string notes;
+    for(const auto& dlc:dlcs){
+        canceled();
+        job.status(std::string(job.tr("Lendo DLC","Reading DLC"))+" ("+name_of(dlc)+")");
+        nx2link::AocIdentity id;std::string err;
+        try{
+            const nx2link::Input in{std::filesystem::u8path(Flow::OnCard(dlc))};
+            if(!nx2link::read_aoc_identity(in,keys,app,id,err)){notes+="\nDLC "+name_of(dlc)+": "+err;continue;}
+        }catch(const std::exception& e){notes+="\nDLC "+name_of(dlc)+": "+e.what();continue;}
+        const auto it=chosen.find(id.index);
+        if(it==chosen.end()){chosen.emplace(id.index,Pick{dlc,id});continue;}
+        const bool newer=id.version>it->second.id.version||
+                         (id.version==it->second.id.version&&id.nca!=it->second.id.nca&&extracted_nca(id.index)==id.nca);
+        if(newer)it->second=Pick{dlc,id};
+    }
+    for(const auto& [index,pick]:chosen){
+        canceled();
+        const std::string dname=name_of(pick.path);
+        uint32_t got=0;std::string derr;
+        const nx2link::Input din{std::filesystem::u8path(Flow::OnCard(pick.path))};
+        if(!nx2link::extract_aoc_for_layered(din,keys,std::filesystem::u8path(job.sw1_aoc),app,got,
+            [&](const std::string& step,double frac){canceled();job.status(step+" ("+dname+")");job.fraction.store(float(frac));},derr))
+            notes+="\nDLC "+dname+": "+derr;
+    }
+    return notes.empty()?notes:std::string(job.tr("\n\nDLC deixado de fora:","\n\nDLC left out:"))+notes;
+}
 void work(void* arg){
     auto& job=*static_cast<Job*>(arg);
     FILE* log=nullptr;
@@ -138,6 +186,7 @@ void work(void* arg){
                 if(!lfs.usable)throw std::runtime_error(lfs.why[0]?lfs.why:job.tr("kaiHEN LayeredFS indisponível (atualize para 20261128.1+)","kaiHEN LayeredFS unavailable (update to 20261128.1+)"));
             }
             std::string tid=job.request.id;
+            std::string dlc_notes;
             if(job.request.path.empty()){
                 if(tid.empty())throw std::runtime_error(job.tr("Title ID indisponível para jogo extraído","Title ID unavailable for extracted game"));
                 job.sw1_data="sdmc:/switch/n-launcher/"+tid;
@@ -146,6 +195,11 @@ void work(void* arg){
                 job.sw1_name=job.request.title.empty()?tid:job.request.title;
                 if(!nx2link::read_extracted_sw1_info(std::filesystem::u8path(job.sw1_home),job.sw1_info))
                     throw std::runtime_error(job.tr("Pasta extraída do jogo não encontrada ou incompleta.","Extracted game folder missing or incomplete."));
+                if(!job.request.dlc_off&&!job.request.dlc_paths.empty()){  // (its DLC packages still on the card)
+                    nx2link::KeySet keys;std::string kpath,kerr;
+                    if(!nx2link::load_default_prod_keys("sdmc:",keys,kpath,kerr))throw std::runtime_error(kerr);
+                    dlc_notes=extract_dlcs(job,keys,tid,job.request.dlc_paths);
+                }
             }else if(nx2link::detect_container_kind(job.request.path)==nx2link::ContainerKind::Nup){
                 nx2link::Input input{std::filesystem::u8path(Flow::OnCard(job.request.path))};
                 if(tid.empty()){
@@ -179,8 +233,14 @@ void work(void* arg){
                 job.sw1_saves=job.sw1_data+"/lfs-save";
                 job.sw1_name=job.request.title.empty()?tid:job.request.title;
                 std::unique_ptr<nx2link::Input> upd_in;
+                std::vector<std::string> dlcs=job.request.dlc_paths;
                 if(!job.request.update_path.empty()){
-                    upd_in=std::make_unique<nx2link::Input>(std::filesystem::u8path(Flow::OnCard(job.request.update_path)));
+                    auto in=std::make_unique<nx2link::Input>(std::filesystem::u8path(Flow::OnCard(job.request.update_path)));
+                    nx2link::Sw1Metadata um;std::string ue;
+                    // (a DLC chosen as the update, as before the picker told them apart: extracted as DLC)
+                    if(nx2link::read_sw1_metadata(*in,keys,um,ue)&&um.is_dlc){
+                        if(std::find(dlcs.begin(),dlcs.end(),job.request.update_path)==dlcs.end())dlcs.push_back(job.request.update_path);
+                    }else upd_in=std::move(in);
                 }
                 std::string eerr;
                 if(!nx2link::extract_sw1_for_layered(input,keys,std::filesystem::u8path(job.sw1_home),job.sw1_info,
@@ -188,10 +248,11 @@ void work(void* arg){
                         if(job.cancel.load())throw std::runtime_error(job.tr("Extração cancelada. O arquivo original foi preservado.","Extraction canceled. The original file was preserved."));
                         job.status(step);job.fraction.store(float(frac));
                     },eerr,upd_in.get(),!launch_after))throw std::runtime_error(eerr);
+                if(!job.request.dlc_off)dlc_notes=extract_dlcs(job,keys,tid,dlcs);
             }
-            job.result=launch_after
+            job.result=std::string(launch_after
                 ?job.tr("Jogo pronto para iniciar via LayeredFS.","Game ready to launch via LayeredFS.")
-                :job.tr("Jogo extraído e pronto! Você já pode iniciar ou excluir o arquivo original em Y → Opções.","Game extracted and ready! You can now play or delete the original file in Y → Options.");
+                :job.tr("Jogo extraído e pronto! Você já pode iniciar ou excluir o arquivo original em Y → Opções.","Game extracted and ready! You can now play or delete the original file in Y → Options."))+dlc_notes;
         }
         else{
             nx2link::Input input{std::filesystem::u8path(Flow::OnCard(job.request.path))};
@@ -283,6 +344,9 @@ int main(int argc,char** argv){
                     lg.home=job->sw1_home.c_str();
                     lg.data=job->sw1_data.c_str();
                     lg.saves=job->sw1_saves.c_str();
+                    job->sw1_aoc=job->sw1_data+"/aoc";  // (the game's DLC on the card, if any: lfs_run looks)
+                    lg.aoc=job->sw1_aoc.c_str();
+                    lg.aoc_off=job->request.dlc_off?1:0;
                     lg.mods=nullptr;
                     lg.name=job->sw1_name.c_str();
                     lg.title=job->sw1_info.title_id;

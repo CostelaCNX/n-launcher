@@ -30,6 +30,9 @@ typedef struct {
     const char* data;       // nx2-flow's folder of the game (sdmc:/nx2-flow/<id>): its log is written there
     const char* saves;      // the folder of its saves on the card, one folder per user in it
     const char* mods;       // a folder of files laid over the game's (moved in as romfs/), or NULL
+    const char* aoc;        // the folder of its DLC on the card (<index, 4 hex digits>/00, 01, ... and .ok each), or NULL: served to
+                            // it by the service stand-in module; nothing is installed on the console
+    int aoc_off;            // its DLC turned off in the menu: the stand-in tells it it has none (the folder isn't looked at)
     const char* name;       // as shown
     uint64_t title;         // the game's title id
     int kind;               // 1 a compatibility-mode game, 2 a native game, 3 an enhanced edition, 4 a 32-bit compatibility-mode

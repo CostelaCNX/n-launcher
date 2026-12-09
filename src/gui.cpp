@@ -5,6 +5,7 @@
 #include "nx2link/sw1_container.hpp"
 #include "nx2link/version.hpp"
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <fstream>
 #include <sstream>
@@ -55,6 +56,44 @@ std::string effective_update(const Flow::Game& g){
 }
 bool update_is_disabled(const Flow::Game& g){
     return !g.id.empty()&&game_settings(g)["update_path"]=="off";
+}
+// The game's DLC files chosen in the update picker (game.cfg dlc_paths, card paths joined by '|'), those still on the card.
+std::vector<std::string> picked_dlcs(const Flow::Game& g){
+    std::vector<std::string> out;
+    if(g.id.empty())return out;
+    const std::string all=game_settings(g)["dlc_paths"];
+    for(size_t at=0;at<all.size();){
+        const size_t end=std::min(all.find('|',at),all.size());
+        const std::string one=all.substr(at,end-at);
+        if(!one.empty()&&Flow::Exists(one)&&std::find(out.begin(),out.end(),one)==out.end())out.push_back(one);
+        at=end+1;
+    }
+    return out;
+}
+// Every DLC package of the game: those found in the games folder (the library pairs them by id) and those picked by hand.
+std::vector<std::string> game_dlcs(const Flow::Game& g){
+    auto out=picked_dlcs(g);
+    for(const auto& one:g.dlc_paths)if(std::find(out.begin(),out.end(),one)==out.end())out.push_back(one);
+    return out;
+}
+// The game's DLC turned off (game.cfg dlc=0): none extracted, and the game is told it has none. On by default.
+bool dlc_is_off(const Flow::Game& g){return !g.id.empty()&&game_settings(g)["dlc"]=="0";}
+// What a Switch 1 package on the card is to a game: 1 an update, 2 one of its DLC, 3 another game's DLC, 0 neither or not
+// read (no prod.keys, not a Switch 1 package).
+int package_role(const std::string& card_path,const std::string& game_id){
+    try{
+        nx2link::KeySet keys;std::string kp,ke,e;
+        if(!nx2link::load_default_prod_keys(Flow::CardRoot(),keys,kp,ke))return 0;
+        nx2link::Input in{std::filesystem::u8path(Flow::OnCard(card_path))};
+        nx2link::Sw1Metadata m;
+        if(!nx2link::read_sw1_metadata(in,keys,m,e))return 0;
+        if(m.is_dlc){
+            char hex[20];std::snprintf(hex,sizeof hex,"%016llx",static_cast<unsigned long long>(nx2link::aoc_application_of(m.title_id)));
+            std::string id=game_id;for(auto& c:id)c=char(std::tolower(static_cast<unsigned char>(c)));
+            return id==hex?2:3;
+        }
+        return m.is_update?1:0;
+    }catch(const std::exception&){return 0;}
 }
 std::string basename_of(const std::string& p){auto n=p.find_last_of('/');return n==std::string::npos?p:p.substr(n+1);}
 struct GameLangOption { const char* code; const char* pt; const char* en; };
@@ -144,8 +183,10 @@ void Menu::finish_job(std::string t,std::string d){report(std::move(t),std::move
 Request Menu::request(Action action){
     if(action==Action::None)return {};
     const auto upd=games[selected].format!="nup"?effective_update(games[selected]):std::string{};
-    if(action==Action::LaunchSw1||action==Action::ListDonors){return {action,games[selected].path,games[selected].id,games[selected].title,{},upd};}
-    try{auto cfg=game_settings(games[selected]);return {action,games[selected].path,games[selected].id,games[selected].title,{nx2link::parse_memory(cfg["memory"],true),nx2link::parse_memory(cfg["room"],false)},upd};}
+    const auto dlcs=games[selected].format!="nup"?game_dlcs(games[selected]):std::vector<std::string>{};
+    const bool dlc_off=games[selected].format!="nup"&&dlc_is_off(games[selected]);
+    if(action==Action::LaunchSw1||action==Action::ListDonors){return {action,games[selected].path,games[selected].id,games[selected].title,{},upd,dlcs,dlc_off};}
+    try{auto cfg=game_settings(games[selected]);return {action,games[selected].path,games[selected].id,games[selected].title,{nx2link::parse_memory(cfg["memory"],true),nx2link::parse_memory(cfg["room"],false)},upd,dlcs,dlc_off};}
     catch(const std::exception& e){report(tr("Perfil de memória inválido","Invalid memory profile"),std::string(e.what())+tr(". Abra Memória por jogo para restaurar o automático.",". Open Per-game memory to restore Automatic."));return {};}
 }
 void Menu::load_update_entries(){
@@ -353,9 +394,9 @@ Request Menu::update(Keys k){
         if(k.down&&upd_cursor+1<int(upd_entries.size()))++upd_cursor;
         if(k.x){
             try{
-                auto cfg=game_settings(games[selected]);cfg["update_path"]="";
+                auto cfg=game_settings(games[selected]);cfg["update_path"]="";cfg["dlc_paths"]="";
                 Flow::WriteSettings(games[selected].Folder()+"/game.cfg",cfg);
-                report(tr("Update restaurado","Update reset"),tr("Seleção manual removida (voltou para detecção automática).","Manual selection cleared (back to automatic detection)."));
+                report(tr("Update restaurado","Update reset"),tr("Seleção manual de update e DLC removida (voltou para detecção automática). DLC já extraído continua no cartão até re-extrair.","Manual update and DLC selection cleared (back to automatic detection). DLC already extracted stays on the card until re-extracted."));
             }catch(const std::exception& e){report(tr("Não foi possível salvar","Could not save"),e.what());}
             return {};
         }
@@ -376,9 +417,19 @@ Request Menu::update(Keys k){
             if(is_dir){upd_picker=full;load_update_entries();}
             else{
                 try{
-                    auto cfg=game_settings(games[selected]);cfg["update_path"]=full;
+                    auto cfg=game_settings(games[selected]);
+                    const int role=package_role(full,games[selected].id);
+                    if(role==3){report(tr("DLC de outro jogo","Another game's DLC"),name+tr("\nEste DLC não é deste jogo.","\nThis DLC belongs to another game."));return {};}
+                    if(role==2){
+                        auto list=picked_dlcs(games[selected]);
+                        if(std::find(list.begin(),list.end(),full)==list.end())list.push_back(full);
+                        std::string joined;for(const auto& one:list)joined+=(joined.empty()?"":"|")+one;
+                        cfg["dlc_paths"]=joined;
+                        if(cfg["update_path"]==full)cfg["update_path"]="";
+                    }else cfg["update_path"]=full;
                     if(!Flow::WriteSettings(games[selected].Folder()+"/game.cfg",cfg))throw std::runtime_error(tr("Não foi possível gravar game.cfg","Could not write game.cfg"));
-                    report(tr("Update selecionado","Update selected"),name+tr("\nUse Y → Aplicar update / Re-extrair para instalar.","\nUse Y → Apply update / Re-extract to install."));
+                    if(role==2)report(tr("DLC adicionado","DLC added"),name+tr("\nÉ extraído para o cartão (pasta aoc do jogo) ao iniciar ou em Y → Re-extrair; nada é instalado no console.","\nIt is extracted to the card (the game's aoc folder) when you launch or with Y → Re-extract; nothing is installed on the console."));
+                    else report(tr("Update selecionado","Update selected"),name+tr("\nUse Y → Aplicar update / Re-extrair para instalar.","\nUse Y → Apply update / Re-extract to install."));
                 }catch(const std::exception& e){report(tr("Não foi possível salvar","Could not save"),e.what());}
             }
         }
@@ -472,7 +523,7 @@ Request Menu::update(Keys k){
     }
     if(screen==Screen::Options){
         if(k.b){screen=Screen::Library;return {};}
-        const int max_row=games[selected].is_switch1?7:8;
+        const int max_row=8;
         if(k.up&&cursor>0)--cursor;
         if(k.down&&cursor<max_row)++cursor;
         if(k.a){
@@ -535,6 +586,13 @@ Request Menu::update(Keys k){
                     return {};
                 }
                 if(cursor==7)return handle_mods();
+                if(cursor==8&&!g.id.empty()&&g.format!="nup"){
+                    auto cfg=game_settings(g);
+                    if(cfg["dlc"]=="0")cfg.erase("dlc");else cfg["dlc"]="0";
+                    Flow::WriteSettings(g.Folder()+"/game.cfg",cfg);
+                    return {};
+                }
+                if(cursor==8)return {};
                 screen=Screen::Library;return {};
             }
             if(cursor==0){open_memory();return {};}
@@ -679,6 +737,7 @@ void Menu::draw(Canvas& c){
             std::string badge=g.format=="nup"?(g.is_switch1?"SW1 · NUP":"SW2 · NUP"):(g.format=="xci"?"SW1 · XCI":g.format=="nsz"?"SW1 · NSZ":g.format=="sw1"?tr("SW1 · PRONTO","SW1 · READY"):"SW1 · NSP");
             if(g.parts>1)badge+=" · "+std::to_string(g.parts)+tr("P","P");
             if(!g.update_path.empty())badge+=" · +UPD";
+            if(!g.dlc_paths.empty())badge+=" · +DLC";
             text(c,x+16,y+180,badge,12,plat_color);
             text(c,x+202,y+180,g.id.empty()?tr("ID indisponível","ID unavailable"):g.id,11,muted);
         }
@@ -752,7 +811,7 @@ void Menu::draw(Canvas& c){
             }
             text(c,270,175,tr("Opções do jogo","Game options"),28);text(c,270,210,fit(sub,730,18),18,muted);
             std::string row_str[9];
-            const int nrows=g.is_switch1?8:9;
+            const int nrows=9;
             int active_mods=0;
             for(const auto& m:mod_entries)if(m.enabled)++active_mods;
             const std::string mods_row=!mod_entries.empty()
@@ -766,13 +825,15 @@ void Menu::draw(Canvas& c){
                 row_str[1]=!upd.empty()
                     ?(std::string(tr("Aplicar update","Apply update"))+(g.update_version.empty()?"":(" v"+g.update_version))+tr(" / Re-extrair"," / Re-extract"))
                     :tr("Extrair jogo sem iniciar","Extract game without launching");
+                const auto dlcs=g.format!="nup"?game_dlcs(g):std::vector<std::string>{};
                 row_str[2]=g.format=="nup"
                     ?((g.id.size()>=2&&!(g.id[0]=='0'&&g.id[1]=='1'))
                         ?tr("Modo: LayeredFS (voltar p/ Loader direto)","Mode: LayeredFS (switch to Direct loader)")
                         :tr("Update: Embutido no NUP","Update: Bundled in NUP"))
                     :!upd.empty()
                     ?(std::string(tr("Update: ","Update: "))+basename_of(upd))
-                    :(update_is_disabled(g)?tr("Update: Desativado (alterar)","Update: Disabled (change)"):tr("Selecionar update manualmente (.nsp/.nsz)","Select update manually (.nsp/.nsz)"));
+                    :(update_is_disabled(g)?std::string(tr("Update: Desativado (alterar)","Update: Disabled (change)"))
+                      :std::string(tr("Selecionar update ou DLC manualmente (.nsp/.nsz)","Select update or DLC manually (.nsp/.nsz)")));
                 row_str[3]=tr("Excluir arquivos / preparação…","Delete files / preparation…");
                 row_str[4]=tr("Ver registros da última operação","View last operation logs");
                 row_str[5]=!opt_standin
@@ -784,6 +845,11 @@ void Menu::draw(Canvas& c){
                     ?(std::string(tr("Memória GPU (LayeredFS): ","GPU memory (LayeredFS): "))+std::to_string(opt_gpu_mb)+tr(" MB (Avançado)"," MB (Advanced)"))
                     :tr("Memória GPU (LayeredFS): Automático","GPU memory (LayeredFS): Automatic");
                 row_str[7]=mods_row;
+                const std::string found=dlcs.empty()?std::string(tr(" (nenhum encontrado)"," (none found)"))
+                                                    :(" ("+std::to_string(dlcs.size())+tr(" encontrado"," found")+(dlcs.size()>1?tr("s",""):"")+")");
+                row_str[8]=g.format=="nup"?std::string(tr("DLC: Não disponível para NUP","DLC: Not available for NUP"))
+                          :dlc_is_off(g)?std::string(tr("DLC: Desligado (jogar sem DLC)","DLC: Off (play without DLC)"))+found
+                          :std::string(tr("DLC: Ligado (extrair e usar)","DLC: On (extract and use)"))+found;
             }else{
                 row_str[0]=tr("Memória por jogo","Per-game memory");
                 row_str[1]=tr("Preparar e verificar jogo","Prepare and verify game");
@@ -818,7 +884,7 @@ void Menu::draw(Canvas& c){
             }
             text(c,272,564,tr("A  Ativar/Desativar   ·   X  Instruções   ·   B  Voltar","A  Toggle   ·   X  Instructions   ·   B  Back"),17,muted);
         }else if(screen==Screen::UpdatePicker){
-            text(c,270,171,tr("Selecionar update (.nsp / .nsz)","Select update (.nsp / .nsz)"),26);
+            text(c,270,171,tr("Selecionar update ou DLC (.nsp / .nsz)","Select update or DLC (.nsp / .nsz)"),26);
             text(c,270,204,fit(upd_picker,730,15),15,accent);
             if(upd_entries.empty())text(c,273,274,tr("Nenhum .nsp/.nsz ou subpasta aqui.","No .nsp/.nsz or subfolders here."),19,muted);
             int first=upd_cursor/6*6;

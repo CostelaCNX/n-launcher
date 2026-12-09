@@ -830,6 +830,7 @@ static int paths_in(const char *at, int image, int loose) {
 }
 
 static int saves_on_card;  // (set by move_in: the stand-in module serves the game's saves from the card, so none are swapped)
+static int donor_logo = -1;  // (set while ns is open, before move_in: nacp_logo_manual of the donor)
 static int move_in(u64 folder_id, u64 donor, FlowState *s) {
     saves_on_card = 0;
     left_folder = 0, move_why[0] = 0;
@@ -973,7 +974,14 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s) {
             char log_flag[300], log_file[300];
             snprintf(log_flag, sizeof log_flag, "%s/standin-log", G->data);
             snprintf(log_file, sizeof log_file, "%s/standin-log.txt", G->data);
-            saves_on_card = standin_in(at, STANDIN_NSO, title_services(donor), sv, G->title, exists(log_flag) ? log_file : NULL) == 2;
+            // (the title's startup logo: when its program ends it itself, a game that doesn't would have it over it to the end)
+            const int logo = donor_logo;
+            say(logo == 1 ? "startup logo: the title's program ends it itself (its control data: Manual): the stand-in ends it for a "
+                            "game that doesn't\n"
+                : logo == 0 ? "startup logo: the system ends the title's (its control data: Auto)\n"
+                            : "startup logo: the title's control data couldn't be read: left to the game\n");
+            saves_on_card = standin_in(at, STANDIN_NSO, title_services(donor), sv, G->title, exists(log_flag) ? log_file : NULL,
+                                       logo == 1, G->aoc, G->aoc_off) == 2;
             if (sv && !saves_on_card) say("saves: the module on the card can't serve them (an earlier one?): swapped with the title's instead\n");
         }
         else say(G->kind == 4 ? "the service stand-in isn't put in a 32-bit game (it is 64-bit code): a service the title doesn't allow is refused\n"
@@ -1298,6 +1306,7 @@ int lfs_launch(const LfsGame *g, char *msg, size_t size) {
         goto end;
     }
     const u64 run = run_id(donor);
+    donor_logo = nacp_logo_manual(donor);  // (ns is closed below; move_in hands it to the stand-in)
     const int card_out = !usable(donor);
     nsExit();
     say("the donor: %016llx, %s (runs as %016llx)%s%s\n", (unsigned long long)donor, dname, (unsigned long long)run,
